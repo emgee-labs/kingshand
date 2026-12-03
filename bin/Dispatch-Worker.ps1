@@ -1524,9 +1524,9 @@ if ($InCheckout) {
     $null = Set-WorkerWorkspaceSettings -WorktreePath $worktree -AdditionalDirectories @($briefDir)
 
     # Pre-seeded rather than answered afterwards with a synthetic keystroke: this is a written,
-    # inspectable record made before launch, and it cannot race the dialog. Its result is kept because
-    # a worker that comes back blocked is almost always a trust grant that did not land, and saying so
-    # is the difference between an actionable failure and "the agent is blocked".
+    # inspectable record made before launch, and it cannot race the dialog. A grant that did not land
+    # refuses the dispatch here; the result is kept so a worker that still comes back blocked says
+    # how trust was recorded.
     $trust = Grant-WorkerFolderTrust -Path $worktree `
                  -Left "The worktree at $worktree and branch $branch exist and hold no work yet."
 }
