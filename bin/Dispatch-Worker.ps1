@@ -31,7 +31,10 @@
        grant to edit the worktree's own .claude folder, which ClaudeWorkspace.psm1 owns.
     5. Grant-ClaudeFolderTrust - a fresh worktree is a directory Claude Code has never seen, so it
        stops on the folder-trust dialog with nobody there to answer. `claude --bg --worktree` never
-       met this: it inherited the trust of the session that spawned it.
+       met this: it inherited the trust of the session that spawned it. A grant that does not land
+       - no config, no projects map, a config that cannot be read or written - REFUSES the
+       dispatch by name before the spawn, because a worker started into that dialog sits blocked
+       where nobody is looking.
     6. Start-HerdrServer, New-HerdrPane, Start-HerdrAgent - the spawn.
     7. Send-HerdrPrompt with NO -Wait. Arming the wait is the caller's job: a dispatch that blocked
        here would hold the Hand for the length of the worker's first turn.
@@ -269,10 +272,11 @@
   is exactly what it was.
 
   It CREATES OR SWITCHES NO BRANCH and cuts no worktree. Steps 3 to 5 of the order above become one:
-  the checkout's own .claude\settings.local.json is edited rather than written, and folder trust is
-  granted for the checkout itself. Before anything is created it refuses four ways, each by name: a
-  -Branch with no -InCheckout, an -InCheckout with no -Branch, a path that is not the top of a git
-  checkout, and a checkout that is not already on the named branch - a detached HEAD included.
+  folder trust is granted for the checkout itself, first, and then the checkout's own
+  .claude\settings.local.json is edited rather than written. Before anything is created it
+  refuses four ways, each by name: a -Branch with no -InCheckout, an -InCheckout with no -Branch,
+  a path that is not the top of a git checkout, and a checkout that is not already on the named
+  branch - a detached HEAD included.
   Two more come from ClaudeWorkspace.psm1's plan, which owns them: a settings file that is there and
   cannot be read as a JSON object, and a record left by an earlier checkout worker nobody cleaned up.
 
@@ -1433,8 +1437,34 @@ function Test-WorktreeRegistered {
 
 # Whether this dispatch cut the branch from $base. Only the fresh `-b` add below does; the checkout
 # and both re-dispatch paths take a branch that already exists.
+# Folder trust is granted before the worker is spawned, and a grant that did not land refuses the
+# dispatch by name - a worker started into the dialog sits blocked in a pane nobody is looking at,
+# and nothing here may answer it. Grant-ClaudeFolderTrust owns what counts as trusted and which
+# failures throw; this only says what the refusal leaves behind.
+function Grant-WorkerFolderTrust {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Left)
+    try {
+        $result = Grant-ClaudeFolderTrust -Path $Path
+    } catch {
+        throw "Worker $Name was not started: $($_.Exception.Message) $Left"
+    }
+    if (-not $result.granted) {
+        throw ("Worker $Name was not started: folder trust for $Path could not be recorded " +
+               "($($result.reason)), so it would stop on Claude Code's folder-trust dialog with " +
+               "nobody there to answer. $Left")
+    }
+    $result
+}
+
 $branchCut = $false
 if ($InCheckout) {
+    # The checkout is a directory the King works in, and Claude Code keeps an entry for every
+    # folder it has opened whether or not the dialog was accepted - so this is often an update of
+    # an entry already there rather than 'already'. Granted first, so a refusal here leaves the
+    # checkout exactly as it was.
+    $trust = Grant-WorkerFolderTrust -Path $RepoPath `
+                 -Left "The checkout at $RepoPath was not touched."
+
     # No prune and no worktree add: the King's repository is not touched beyond the one settings
     # file, and that file is recorded before it is changed. The record is indexed as it is written,
     # like every durable file under data\, and Stop-CheckoutWorker drops the line with the file.
@@ -1455,9 +1485,6 @@ if ($InCheckout) {
             Write-Warning "The baseline at $($baselinePlan.path) could not be indexed ($($_.Exception.Message))."
         }
     }
-    # The checkout is a directory the King works in, so it is almost always trusted already and
-    # this returns 'already'. Where it is not, the worker would stop on the dialog with nobody there.
-    $trust = Grant-ClaudeFolderTrust -Path $RepoPath
 } else {
     # A worktree whose directory was deleted by hand is still recorded under .git\worktrees, and
     # `git worktree add` at that path then refuses with "already exists" about a directory nobody can
@@ -1500,7 +1527,8 @@ if ($InCheckout) {
     # inspectable record made before launch, and it cannot race the dialog. Its result is kept because
     # a worker that comes back blocked is almost always a trust grant that did not land, and saying so
     # is the difference between an actionable failure and "the agent is blocked".
-    $trust = Grant-ClaudeFolderTrust -Path $worktree
+    $trust = Grant-WorkerFolderTrust -Path $worktree `
+                 -Left "The worktree at $worktree and branch $branch exist and hold no work yet."
 }
 
 # What a failure from here on leaves behind in the checkout, said in the one place it is composed.
@@ -1529,8 +1557,8 @@ if (-not $agent) {
 # raw field would wave the worker through and the brief would land in a dialog instead of a session.
 $state = Get-HerdrAgentState -Name $Name
 if ($state -eq 'blocked') {
-    $why = if ($trust.granted) { "folder trust was recorded ($($trust.reason))" }
-           else { "folder trust was NOT recorded ($($trust.reason))" }
+    # Trust is always recorded by here - a grant that did not land refused above.
+    $why = "folder trust was recorded ($($trust.reason))"
     $tail = if ($InCheckout) { $checkoutLeft }
             else { "The worktree at $worktree and branch $branch exist and hold no work yet." }
     throw ("Worker $Name started but is blocked on an interactive prompt in pane $paneId - " +
