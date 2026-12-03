@@ -1435,8 +1435,6 @@ function Test-WorktreeRegistered {
     $false
 }
 
-# Whether this dispatch cut the branch from $base. Only the fresh `-b` add below does; the checkout
-# and both re-dispatch paths take a branch that already exists.
 # Folder trust is granted before the worker is spawned, and a grant that did not land refuses the
 # dispatch by name - a worker started into the dialog sits blocked in a pane nobody is looking at,
 # and nothing here may answer it. Grant-ClaudeFolderTrust owns what counts as trusted and which
@@ -1456,6 +1454,8 @@ function Grant-WorkerFolderTrust {
     $result
 }
 
+# Whether this dispatch cut the branch from $base. Only the fresh `-b` add below does; the checkout
+# and both re-dispatch paths take a branch that already exists.
 $branchCut = $false
 if ($InCheckout) {
     # The checkout is a directory the King works in, and Claude Code keeps an entry for every
