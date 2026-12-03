@@ -227,6 +227,21 @@ function Resolve-WorkerClaudeFolderEdit {
 # file with one of them silently gone - it would destroy a user's project history to save four
 # lines. Plain ConvertFrom-Json refuses outright with "keys with different casing", which is the
 # same hazard announcing itself.
+#
+# AN ENTRY THAT EXISTS IS NOT AN ENTRY THAT IS TRUSTED. Claude Code creates a project's entry the
+# first time it opens the folder, before the dialog is answered, and keeps it with
+# hasTrustDialogAccepted false when the dialog is dismissed - while the entry goes on collecting
+# history, allowed tools and MCP state. A folder the user has opened is therefore often present
+# and untrusted, and the King's own checkout is exactly such a folder. So only the flag being the
+# JSON value true counts as `already`; an entry with it false, missing or anything else has it set
+# to true in place, every other key in that entry left as it was, and comes back as `updated`.
+#
+# Returns granted, reason and key. `written` and `updated` changed the file and `already` did not.
+# `no-config` (no file at all) and `no-projects` (a file with no projects map) write nothing and
+# come back not granted, because writing either would be guessing at a schema Claude Code owns.
+# A file that is there and cannot be read as JSON, a projects map or an entry of the wrong shape,
+# and a write that fails all THROW naming the file and what went wrong, with the file unchanged -
+# never a not-granted result a caller could mistake for an ordinary state.
 function Grant-ClaudeFolderTrust {
     [CmdletBinding()]
     param(
@@ -237,26 +252,54 @@ function Grant-ClaudeFolderTrust {
     if (-not $ConfigPath) { $ConfigPath = Get-ClaudeGlobalConfigPath }
     if (-not (Test-Path -LiteralPath $ConfigPath)) {
         # No config yet means Claude Code has never run here. Writing a trust file on its behalf
-        # would be guessing at a schema we have not seen, so leave it: the worker will stop at
-        # the dialog and dispatch reports that plainly.
+        # would be guessing at a schema we have not seen, so leave it: dispatch refuses on this
+        # result rather than starting a worker that would stop at the dialog.
         return [pscustomobject]@{ granted = $false; reason = 'no-config'; key = $null }
     }
 
     # Keys are stored with forward slashes and the drive letter preserved.
     $key = ($Path -replace '\\', '/').TrimEnd('/')
 
-    $text = Get-Content -LiteralPath $ConfigPath -Raw
-    $root = [System.Text.Json.Nodes.JsonNode]::Parse($text)
-    if (-not $root['projects']) {
+    $unchanged = "Folder trust for $key was not recorded and $ConfigPath is unchanged."
+    try {
+        $text = [IO.File]::ReadAllText($ConfigPath)
+        $root = [System.Text.Json.Nodes.JsonNode]::Parse($text)
+    } catch {
+        throw "Could not read $ConfigPath as JSON ($($_.Exception.Message)). $unchanged"
+    }
+    if ($root -isnot [System.Text.Json.Nodes.JsonObject]) {
+        throw "Could not read $ConfigPath - it is not a JSON object. $unchanged"
+    }
+    if (-not $root.ContainsKey('projects') -or $null -eq $root['projects']) {
         return [pscustomobject]@{ granted = $false; reason = 'no-projects'; key = $key }
     }
-
-    $before = $root['projects'].Count
-    if ($root['projects'][$key]) {
-        return [pscustomobject]@{ granted = $true; reason = 'already'; key = $key }
+    $projects = $root['projects']
+    if ($projects -isnot [System.Text.Json.Nodes.JsonObject]) {
+        throw "Could not read $ConfigPath - its projects value is not a JSON object. $unchanged"
     }
 
-    $root['projects'][$key] = [System.Text.Json.Nodes.JsonNode]::Parse('{"hasTrustDialogAccepted":true}')
+    $before = $projects.Count
+    if ($projects.ContainsKey($key)) {
+        $entry = $projects[$key]
+        if ($entry -isnot [System.Text.Json.Nodes.JsonObject]) {
+            throw ("Could not read $ConfigPath - the entry for $key is not a JSON object, and " +
+                   "replacing it would discard whatever it holds. $unchanged")
+        }
+        $hasFlag = $entry.ContainsKey('hasTrustDialogAccepted')
+        $flag    = if ($hasFlag) { $entry['hasTrustDialogAccepted'] }
+        if ($null -ne $flag -and $flag.GetValueKind() -eq [System.Text.Json.JsonValueKind]::True) {
+            return [pscustomobject]@{ granted = $true; reason = 'already'; key = $key }
+        }
+        $entryKeys = $entry.Count + $(if ($hasFlag) { 0 } else { 1 })
+        $entry['hasTrustDialogAccepted'] = [System.Text.Json.Nodes.JsonValue]::Create($true)
+        $expected = $before
+        $reason   = 'updated'
+    } else {
+        $projects[$key] = [System.Text.Json.Nodes.JsonNode]::Parse('{"hasTrustDialogAccepted":true}')
+        $entryKeys = 1
+        $expected  = $before + 1
+        $reason    = 'written'
+    }
 
     $opts = [System.Text.Json.JsonSerializerOptions]::new()
     $opts.WriteIndented = $true
@@ -265,17 +308,38 @@ function Grant-ClaudeFolderTrust {
     # config; a partial write from an interrupted dispatch would take their whole project list
     # with it.
     $tmp = "$ConfigPath.kingshand-tmp"
-    [IO.File]::WriteAllText($tmp, $root.ToJsonString($opts))
-
-    $check = [System.Text.Json.Nodes.JsonNode]::Parse([IO.File]::ReadAllText($tmp))
-    if ($check['projects'].Count -ne ($before + 1)) {
-        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-        throw ("Refusing to write $ConfigPath - project count would go from $before to " +
-               "$($check['projects'].Count) instead of $($before + 1). Nothing was changed.")
+    try {
+        [IO.File]::WriteAllText($tmp, $root.ToJsonString($opts))
+    } catch {
+        if (Test-Path -LiteralPath $tmp -PathType Leaf) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+        throw "Could not write $tmp on the way to $ConfigPath ($($_.Exception.Message)). $unchanged"
     }
 
-    Move-Item -LiteralPath $tmp -Destination $ConfigPath -Force
-    [pscustomobject]@{ granted = $true; reason = 'written'; key = $key }
+    # The re-read is what says the edit is the one intended: the project count moved only by a new
+    # entry, and the target entry holds the flag as true beside exactly the keys it held before.
+    $check  = [System.Text.Json.Nodes.JsonNode]::Parse([IO.File]::ReadAllText($tmp))
+    $landed = $check['projects'][$key]
+    $wrong  = if ($check['projects'].Count -ne $expected) {
+        "the project count would go from $before to $($check['projects'].Count) instead of $expected"
+    } elseif ($landed.Count -ne $entryKeys -or
+              $landed['hasTrustDialogAccepted'].GetValueKind() -ne
+                  [System.Text.Json.JsonValueKind]::True) {
+        "the entry for $key would not hold the flag as true beside its own keys"
+    }
+    if ($wrong) {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        throw "Refusing to write $ConfigPath - $wrong. $unchanged"
+    }
+
+    try {
+        Move-Item -LiteralPath $tmp -Destination $ConfigPath -Force -ErrorAction Stop
+    } catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        throw "Could not write $ConfigPath ($($_.Exception.Message)). $unchanged"
+    }
+    [pscustomobject]@{ granted = $true; reason = $reason; key = $key }
 }
 
 # ---------------------------------------------------------------------------------------------

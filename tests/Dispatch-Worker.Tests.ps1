@@ -1157,6 +1157,27 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             @($config.projects.PSObject.Properties.Name) | Should -Contain $key
         }
 
+        # A worker started without trust stops on the dialog in a pane nobody is looking at, so a
+        # grant that did not land refuses the dispatch by its reason rather than starting it.
+        It 'refuses to start the worker when there is no config to record trust in' {
+            $f = New-DispatchFixture 'no-config'
+            Remove-Item -LiteralPath (Join-Path $f.Home '.claude.json') -Force
+            { Invoke-Dispatch -Fixture $f -Name 'T-NOCONFIG' } |
+                Should -Throw '*Worker T-NOCONFIG was not started: folder trust*(no-config)*hold no work yet*'
+            @(Get-CallLines $f | Where-Object { $_ -like 'agent start*' }).Count | Should -Be 0
+            Test-Path -LiteralPath (Join-Path $f.Home '.claude.json') | Should -BeFalse
+        }
+
+        It 'refuses to start the worker when the config cannot be read' {
+            $f = New-DispatchFixture 'bad-config'
+            $config = Join-Path $f.Home '.claude.json'
+            [System.IO.File]::WriteAllText($config, 'not json')
+            { Invoke-Dispatch -Fixture $f -Name 'T-BADCONFIG' } |
+                Should -Throw '*Worker T-BADCONFIG was not started: Could not read*as JSON*hold no work yet*'
+            @(Get-CallLines $f | Where-Object { $_ -like 'agent start*' }).Count | Should -Be 0
+            [System.IO.File]::ReadAllText($config) | Should -Be 'not json'
+        }
+
         It 'passes the brief by path and never by value' {
             $prompt = @(Get-CallLines $script:First | Where-Object { $_ -like 'agent prompt*' })
             $prompt.Count | Should -Be 1
@@ -1291,6 +1312,45 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $script:CoResult.settingsRecord | Should -Be (Join-Path $script:Co.BriefDir 'checkout-settings.json')
             (Get-Content -LiteralPath $script:CoResult.settingsRecord -Raw | ConvertFrom-Json).existed |
                 Should -BeFalse
+        }
+
+        # The checkout is a folder the King has opened, so Claude Code usually holds an entry for it
+        # already - and keeps that entry with the flag false when the dialog was dismissed. Read as
+        # trusted, that entry is what stopped a checkout worker on the dialog.
+        It 'sets the checkout''s own entry to trusted when it is there with the flag false' {
+            $f = New-DispatchFixture 'checkout-trust'
+            git -C $f.Repo checkout -q -b 'feature-x'
+            $key = ((Resolve-Path -LiteralPath $f.Repo).Path -replace '\\', '/').TrimEnd('/')
+            $config = Join-Path $f.Home '.claude.json'
+            [System.IO.File]::WriteAllText($config, (
+                '{"projects":{"' + $key + '":{"allowedTools":["Bash"],' +
+                '"hasTrustDialogAccepted":false,"lastSessionId":"s1"}}}'))
+
+            $r = Invoke-CheckoutDispatch -Fixture $f
+            $r.worktree | Should -Be $f.Repo
+
+            $root  = [System.Text.Json.Nodes.JsonNode]::Parse([System.IO.File]::ReadAllText($config))
+            $root['projects'].Count | Should -Be 1
+            $entry = $root['projects'][$key]
+            $entry['hasTrustDialogAccepted'].GetValue[bool]() | Should -BeTrue
+            [string]$entry['lastSessionId'] | Should -Be 's1'
+            $entry['allowedTools'].ToJsonString() | Should -Be '["Bash"]'
+        }
+
+        It 'refuses before touching the checkout when folder trust cannot be written' {
+            $f = New-DispatchFixture 'checkout-notrust'
+            git -C $f.Repo checkout -q -b 'feature-x'
+            $config = Join-Path $f.Home '.claude.json'
+            New-Item -ItemType Directory -Path "$config.kingshand-tmp" | Out-Null
+            $before = [System.IO.File]::ReadAllText($f.BriefPath)
+            $was    = [System.IO.File]::ReadAllText($config)
+
+            { Invoke-CheckoutDispatch -Fixture $f } |
+                Should -Throw '*was not started: Could not write*not recorded*checkout*was not touched*'
+            Test-Path -LiteralPath (Join-Path $f.Repo '.claude') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $f.BriefDir 'checkout-settings.json') | Should -BeFalse
+            @(Get-CallLines $f | Where-Object { $_ -like 'agent start*' }).Count | Should -Be 0
+            [System.IO.File]::ReadAllText($config) | Should -Be $was
         }
 
         It 'indexes the record it wrote, like every durable file under data' {

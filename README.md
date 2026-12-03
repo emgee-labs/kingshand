@@ -313,7 +313,10 @@ What still constrains it:
   unattended worker does not stop on Claude Code's folder-trust dialog with nobody there to answer.
   That entry is exactly the worktree kingshand just created - never its parent repository, except
   the checkout a `fief` session's worker runs in, and never
-  the machine. With no `~\.claude.json`, nothing is written and the worker stops at the dialog.
+  the machine. An entry Claude Code already holds for that folder with the dialog not accepted has
+  its flag set and nothing else in it changed. Where trust cannot be recorded - no
+  `~\.claude.json`, or one that cannot be read or written - nothing is written and the worker is
+  not started, with the reason said.
 - Each worker may edit files under its own worktree's `.claude` folder - a skill, an agent - with no
   prompt, so a brief that allows a skill edit does not stop on a menu. That grant never reaches
   `~\.claude` or another repository, and never covers the folder's own `settings.json` or
