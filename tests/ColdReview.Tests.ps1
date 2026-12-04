@@ -480,6 +480,27 @@ Describe 'Handing findings back' {
         Get-Content -LiteralPath (Join-Path $wd 'review-result.md') | Should -Be 'not yours'
     }
 
+    It 'refuses an earlier review''s findings left behind when the change is reviewed again' {
+        $repo = New-ColdRepo
+        $null = Add-LogicChange -Repo $repo -Lines 40
+        $data = New-ColdDir
+        $wd = New-WorkerDir -Data $data
+        $null = Invoke-ColdWait -Repo $repo -Directory $wd -Request
+        $null = Start-ColdReview -Worker 'T-1' -RepoPath $repo -Base main -DataPath $data `
+                    -DispatchScript (New-DispatchStub).script -WarningAction SilentlyContinue
+        $report = Join-Path $data 'T-1-review' 'report.md'
+        Set-Content -LiteralPath $report -Value 'verdict: clear' -Encoding utf8
+        $null = Complete-ColdReview -Worker 'T-1' -DataPath $data -WarningAction SilentlyContinue
+
+        $null = Add-LogicChange -Repo $repo -Lines 60
+        $null = Invoke-ColdWait -Repo $repo -Directory $wd -Request
+        $again = Start-ColdReview -Worker 'T-1' -RepoPath $repo -Base main -DataPath $data `
+                     -DispatchScript (New-DispatchStub).script -WarningAction SilentlyContinue
+        { Complete-ColdReview -Worker 'T-1' -DataPath $data } | Should -Throw '*earlier review*'
+        (Get-Content -LiteralPath (Join-Path $wd 'review-result.md')) -ccontains "head: $($again.head)" |
+            Should -BeFalse
+    }
+
     It 'refuses when the reviewer has written no findings at all' {
         $data = New-ColdDir
         $null = New-WorkerDir -Data $data

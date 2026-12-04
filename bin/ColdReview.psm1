@@ -533,7 +533,8 @@ function Start-ColdReview {
 }
 
 # Hands a finished reviewer's findings back to the helper waiting on them: the reviewer's report,
-# behind the result heading, its head and its verdict. The verdict is the report's first line that
+# behind the result heading, its head and its verdict. A report not written after the review was
+# staged is an earlier review's, and is refused rather than handed back under this head. The verdict is the report's first line that
 # is exactly `verdict: clear` or `verdict: findings`; a report with neither is refused by name,
 # never read as clear.
 function Complete-ColdReview {
@@ -564,6 +565,11 @@ function Complete-ColdReview {
     }
     if (-not $head) {
         throw "$request names no commit under review, so the findings cannot be tied to one. Nothing was handed back."
+    }
+    if ((Get-Item -LiteralPath $report).LastWriteTimeUtc -le (Get-Item -LiteralPath $request).LastWriteTimeUtc) {
+        throw ("$report was written before the review of $($head.Substring(0, 12)) was staged, so it " +
+               'is an earlier review''s findings, not this one''s. Nothing was handed back - wait for ' +
+               'the reviewer to write its own.')
     }
     $body = @(Get-Content -LiteralPath $report -ErrorAction Stop)
     $verdict = $null

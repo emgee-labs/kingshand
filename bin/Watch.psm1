@@ -751,10 +751,24 @@ function Watch-Report {
      "$Name`` to see what the worker is doing.")
 }
 
+# The commit a cold review file names on its `head:` line, where it opens with its own heading;
+# $null where it is absent, unreadable, or anything else.
+function Get-ColdReviewFileHead {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Heading)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    try { $lines = @(Get-Content -LiteralPath $Path -ErrorAction Stop) } catch { return $null }
+    if ($lines.Count -eq 0 -or $lines[0] -cne $Heading) { return $null }
+    foreach ($l in $lines) { if ($l -cmatch '^head: ([0-9a-f]{40})$') { return $Matches[1] } }
+    $null
+}
+
 # A worker's request for a cold review, data\<id>\review-request.md, until the worker records it.
-# One line. "Written" means exactly what it means for a report: there, and changed since the watch
-# started. Nothing reads what it says - bin\ColdReview.psm1 reads the commit out of it when the Hand
-# acts on this line, and muster owns what the Hand does [rule:muster/cold-review].
+# One line. A request already there when the watch is armed, with no result yet for the commit it
+# names, is answered at once - it was recorded while nothing was watching, after a restart or
+# between a timeout and its re-arm. Otherwise "written" means exactly what it means for a report:
+# there, and changed since the watch started. Only the two files' `head:` lines are read -
+# bin\ColdReview.psm1 reads the commit when the Hand acts on this line, and muster owns what the
+# Hand does [rule:muster/cold-review].
 function Watch-ReviewRequest {
     [CmdletBinding()]
     param(
@@ -768,7 +782,16 @@ function Watch-ReviewRequest {
                 'under data. Next: name the worker by its id.')
     }
 
-    $path = Join-Path (Join-Path $DataPath $Name) 'review-request.md'
+    $dir   = Join-Path $DataPath $Name
+    $path  = Join-Path $dir 'review-request.md'
+    $asked = Get-ColdReviewFileHead -Path $path -Heading '# Cold review requested'
+    if ($asked -and $asked -ne (Get-ColdReviewFileHead -Path (Join-Path $dir 'review-result.md') `
+                                    -Heading '# Cold review result')) {
+        return ("REVIEW REQUESTED $Name - $path already asks for a review of " +
+                "$($asked.Substring(0, 12)) and no result for it is written. Next: " +
+                "Start-ColdReview -Worker $Name from bin\ColdReview.psm1, as muster's cold " +
+                'review says.')
+    }
     $w = Wait-DataFileWritten -Path $path -TimeoutMinutes $TimeoutMinutes
     if ($w.outcome -eq 'unreadable') {
         return ("UNREADABLE review request $Name - $path could not be read $($w.count) times in " +

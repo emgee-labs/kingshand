@@ -925,6 +925,25 @@ Describe 'A cold review request watch' {
         $l | Should -BeLike 'REVIEW REQUESTED T-1 - *review-request.md was written after this watch started*Start-ColdReview -Worker T-1*'
     }
 
+    It 'answers at once for a request recorded before it was armed and not yet answered' {
+        Set-Content -LiteralPath $script:req -Encoding utf8 -Value @(
+            '# Cold review requested', '', "head: $('b' * 40)")
+        Mock -ModuleName Watch Start-Sleep { throw 'should not wait' }
+        $l = Watch-ReviewRequest -Name 'T-1' -DataPath $script:data
+        Assert-OneLine $l
+        $l | Should -BeLike "REVIEW REQUESTED T-1 - *already asks for a review of bbbbbbbbbbbb*Start-ColdReview -Worker T-1*"
+    }
+
+    It 'waits for a new request when the one already there has its result' {
+        Set-Content -LiteralPath $script:req -Encoding utf8 -Value @(
+            '# Cold review requested', '', "head: $('b' * 40)")
+        Set-Content -LiteralPath (Join-Path (Split-Path $script:req) 'review-result.md') -Encoding utf8 -Value @(
+            '# Cold review result', '', "head: $('b' * 40)", 'verdict: clear')
+        Mock -ModuleName Watch Start-Sleep { }
+        $l = Watch-ReviewRequest -Name 'T-1' -DataPath $script:data -TimeoutMinutes 5
+        $l | Should -BeLike 'NO REVIEW REQUEST T-1 after 5 minutes*unchanged since the watch started*'
+    }
+
     It 'times out with its own outcome when nothing is requested' {
         Mock -ModuleName Watch Start-Sleep { }
         $l = Watch-ReviewRequest -Name 'T-1' -DataPath $script:data -TimeoutMinutes 5
