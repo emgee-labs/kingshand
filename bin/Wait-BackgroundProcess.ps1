@@ -23,6 +23,8 @@
                      watched.
     -ProcessId       a process that must stay alive for the whole wait. 0 is not watched, so pass
                      it whenever the id is known: it is what catches a crash that writes no line.
+                     It must be a Windows process id, such as Start-Process -PassThru gives, and
+                     never Git Bash's $!, which is an MSYS id that names some other process.
     -FailurePattern  more regular expressions a log line matches when the process has failed, on
                      top of the defaults, which always apply.
 
@@ -191,6 +193,7 @@ try {
             'no -LogPath was given. Send the process''s output to a file and pass that file: a ' +
             'crash is found in the log, so a wait with none could only ever time out on one.'))
     }
+    $LogPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogPath)
     if ($Port -eq 0 -and -not $ReadyPattern) {
         Exit-Wait (New-WaitResult -Outcome 'not-armed' -Reason 'no ready condition' -Say (
             'neither -Port nor -ReadyPattern was given, so nothing says what ready means. Pass ' +

@@ -110,6 +110,20 @@ Describe 'Wait-BackgroundProcess - ready' {
         $w.result.outcome | Should -Be 'ready'
     }
 
+    # PowerShell's location moves with Push-Location while the process's working directory does not,
+    # so a relative log must be found where the shell sees it, and reported as that file.
+    It 'reads a relative log from the shell''s location, not the process''s working directory' {
+        $d = New-WaitDir
+        $log = Join-Path $d 'serve.log'
+        Set-Content -LiteralPath $log -Value 'compiled successfully' -Encoding utf8
+        Push-Location -LiteralPath $d
+        try {
+            $w = Invoke-Wait @{ LogPath = 'serve.log'; ReadyPattern = 'compiled successfully' }
+        } finally { Pop-Location }
+        $w.result.outcome | Should -Be 'ready'
+        $w.result.logPath | Should -Be $log
+    }
+
     It 'writes exactly one line to the host, the same as the object''s' {
         $d = New-WaitDir
         $log = Join-Path $d 'serve.log'

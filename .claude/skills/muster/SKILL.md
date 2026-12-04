@@ -429,7 +429,8 @@ build you have to wait for - is waited on through
 `<the resolved KINGSHAND_HOME>\data\<id>\read-first\Wait-BackgroundProcess.ps1`, the copy dispatch
 put beside this brief, and through nothing else: no sleep loop, no reading its output by eye. Send
 the process's stdout and stderr together into one log file - a heap out-of-memory is written to
-stderr - then run the copy as one background command with that log, the process id, and the port
+stderr - then run the copy as one background command with that log, the process's Windows id (from
+`Start-Process -PassThru`, never Git Bash's `$!`), and the port
 the process answers on or the line it writes once it is up - the script's own header lists every
 parameter. It checks every 30 seconds and ends `ready`, `failed` with the line or exit that
 says why, `timed-out` at its hard limit, or `unreadable`. Report anything but `ready` in `report.md`
