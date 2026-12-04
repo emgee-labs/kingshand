@@ -29,6 +29,6 @@
   "claude-code": {
     "source": "npm",
     "package": "@anthropic-ai/claude-code",
-    "minimum": "2.1.336"
+    "minimum": "2.1.337"
   }
 }
