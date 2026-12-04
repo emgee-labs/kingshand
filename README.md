@@ -346,7 +346,8 @@ dependencies.json       the exact version of each dependency this release was ve
 bin\                    dispatch, worker state, registry, snapshot, digest, herdr, workspace prep,
                         version, self-update, browser verification, the away journal, the usage
                         window, a gate run's state and the wait on it, night's watch's guards,
-                        the dependency pins, the work item link after a pull request
+                        the dependency pins, the work item link after a pull request, and the
+                        wait every worker runs on a server it started in the background
 .claude\skills\         twenty-one project-local skills. They load only in this directory
 tests\                  the Pester suite
 tools\herdr\            herdr at its pinned version, SHA-256 verified by the installer - gitignored,

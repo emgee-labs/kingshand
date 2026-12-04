@@ -11468,3 +11468,56 @@ Describe 'writ offers once, writes nothing without a yes, and never comments' {
             -Phrase '| `bin\WorkItemLink.psm1` | every call that reaches the work item tracker for `writ`'
     }
 }
+
+Describe 'every brief waits on a background process through the one script' {
+    # A helper missed a server's ready line and sat about 45 minutes on it; another start died of a
+    # heap out-of-memory and nothing noticed. The rule is muster's, the template carries it into
+    # every brief, and dispatch hands over the copy it names.
+    BeforeAll {
+        $script:Step2 = Get-MusterRegion -FromHeading 'Step 2 - Write a brief per unit of work' `
+                                         -ToHeading 'Step 3'
+    }
+
+    It 'muster states the rule in Step 2' {
+        Assert-Phrase -Text $script:Step2 -Where 'muster Step 2' `
+            -Phrase '**`Background processes` is a fixed section of every brief, written as the template has it.**'
+        Assert-Phrase -Text $script:Step2 -Where 'muster Step 2' `
+            -Phrase ('Any server or long process a worker starts in the background is waited on through ' +
+                     '`bin\Wait-BackgroundProcess.ps1` and nothing else, and a `failed`, `timed-out` or ' +
+                     '`unreadable` result is reported with its evidence rather than retried silently.')
+    }
+
+    It 'muster puts the heap setting in the project''s rules file, not the brief' {
+        Assert-Phrase -Text $script:Step2 -Where 'muster Step 2' `
+            -Phrase ('**a project whose serve needs a larger heap says how to start it in its own ' +
+                     '`data\rules-<project>.md`**')
+    }
+
+    It 'the brief template carries the section, before Standing criteria' {
+        Assert-Phrase -Text $script:Step2 -Where 'the muster brief template' `
+            -Phrase ('## Background processes Any server or other long-running process you start in ' +
+                     'the background')
+        Assert-Phrase -Text $script:Step2 -Where 'the muster brief template' `
+            -Phrase '`<the resolved KINGSHAND_HOME>\data\<id>\read-first\Wait-BackgroundProcess.ps1`'
+        Assert-Phrase -Text $script:Step2 -Where 'the muster brief template' `
+            -Phrase ('Report anything but `ready` in `report.md` with the line it printed; never ' +
+                     'restart the process and wait again without saying so there.')
+        Assert-Phrase -Text $script:Step2 -Where 'the muster brief template' `
+            -Phrase 'where a serve needs a larger heap, this project''s rules file says how to start it.'
+        $script:Step2.IndexOf('## Background processes') |
+            Should -BeLessThan $script:Step2.IndexOf('## Standing criteria <the lines of')
+        $script:Step2.IndexOf('## Background processes') |
+            Should -BeGreaterThan $script:Step2.IndexOf('## Unchanged - <behaviour')
+    }
+
+    It 'muster says every dispatch names the wait in the dispatch file' {
+        Assert-Phrase -Text (Get-MusterStep 'Step 4') -Where 'muster Step 4' `
+            -Phrase ('Every dispatch writes the file, because the wait is named on every one.')
+    }
+
+    It 'gives the script its own row in the tooling table' {
+        Assert-Phrase -Text (Get-HandSection 'Tooling') -Where 'the CLAUDE.md tooling table' `
+            -Phrase ('| `bin\Wait-BackgroundProcess.ps1` | a worker''s one wait on a server or long ' +
+                     'process it started in the background')
+    }
+}

@@ -385,6 +385,19 @@ migration. Give each line an id - `C-001`, `C-002` - because the worker copies t
 before it starts and the record answers on every one of them, which is what stops a check it never
 reached going missing.
 
+**`Background processes` is a fixed section of every brief, written as the template has it.** Any
+server or long process a worker starts in the background is waited on through
+`bin\Wait-BackgroundProcess.ps1` and nothing else, and a `failed`, `timed-out` or `unreadable`
+result is reported with its evidence rather than retried silently. Dispatch copies the script beside
+every brief and names the copy in the dispatch file, so pass no `-ReadPath` for it; write its path in
+the section resolved, as the report path is. The script's hard limit is what bounds the wait, not
+the worker's patience, which is why the worker runs it as a background command: a slow serve
+outlasts the time limit on a foreground tool call. It sets no memory option, so **a project whose
+serve needs a larger heap says how to start it in its own `data\rules-<project>.md`**, never in this
+section. A helper once sat about 45 minutes on a server whose ready line it had missed
+(`data\kh-worker-30s-process-check\report.md`).
+<!-- rule:muster/background-wait -->
+
 Write `$env:KINGSHAND_HOME\data\<id>\brief.md`:
 
 ```markdown
@@ -409,6 +422,20 @@ Do NOT touch: <explicit exclusions>
 
 ## Unchanged
 - <behaviour that must not change>
+
+## Background processes
+Any server or other long-running process you start in the background - a dev server, a watcher, a
+build you have to wait for - is waited on through
+`<the resolved KINGSHAND_HOME>\data\<id>\read-first\Wait-BackgroundProcess.ps1`, the copy dispatch
+put beside this brief, and through nothing else: no sleep loop, no reading its output by eye. Send
+the process's stdout and stderr together into one log file - a heap out-of-memory is written to
+stderr - then run the copy as one background command with that log, the process's Windows id (from
+`Start-Process -PassThru`, never Git Bash's `$!`), and the port
+the process answers on or the line it writes once it is up - the script's own header lists every
+parameter. It checks every 30 seconds and ends `ready`, `failed` with the line or exit that
+says why, `timed-out` at its hard limit, or `unreadable`. Report anything but `ready` in `report.md`
+with the line it printed; never restart the process and wait again without saying so there. It sets
+no memory option: where a serve needs a larger heap, this project's rules file says how to start it.
 
 ## Browser checks  <- delete this whole section unless the task renders something to look at
 Read `<the resolved KINGSHAND_HOME>\data\<id>\read-first\SKILL.md` - the browser procedure, named
@@ -1162,12 +1189,13 @@ with them where that project's entry carries a `+family:` token. A line naming e
 `Read first` in `data\<id>\brief.dispatch.md`, the dispatch file beside the brief, which the
 worker's start prompt names beside the brief - the family's last of the three, saying in so many
 words that the project's own file wins where the two disagree. An `-InCheckout` dispatch puts its
-checkout warnings there too. It writes no line for a file you passed yourself - that one you
-already named - and the file is composed afresh on every dispatch, so re-dispatching adds nothing.
-Retire one of those files and re-dispatch the same ticket, and its line goes and dispatch deletes
-the copy, so removing a standing file is enough to stop it reaching a worker; taking the
-`+family:` token off the entry retires the family's file the same way. A project with none of
-them, dispatched without `-InCheckout`, gets no dispatch file at all. **Do not read the dispatch
+checkout warnings there too, and every dispatch names the copy of the background-process wait it
+stages beside the brief [rule:muster/background-wait]. It writes no line for a file you passed
+yourself - that one you already named - and the file is composed afresh on every dispatch, so
+re-dispatching adds nothing. Retire one of those files and re-dispatch the same ticket, and its line
+goes and dispatch deletes the copy, so removing a standing file is enough to stop it reaching a
+worker; taking the `+family:` token off the entry retires the family's file the same way. Every
+dispatch writes the file, because the wait is named on every one. **Do not read the dispatch
 file and do not edit it**: the brief you wrote is exactly what you approved, and anything you open
 is context you pay for again on every call.
 <!-- rule:muster/dispatch-file -->

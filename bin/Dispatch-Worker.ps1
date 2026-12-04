@@ -134,8 +134,8 @@
   one the Hand already named - under a lead-in saying those files came from dispatch and not by hand.
 
   THOSE LINES GO INTO THE DISPATCH FILE, AND THIS SCRIPT NEVER EDITS THE BRIEF. The dispatch file is
-  <brief stem>.dispatch.md beside the brief, and the worker's start prompt names it beside the brief
-  whenever there is one. An earlier version inserted the lines into the brief itself, and the brief
+  <brief stem>.dispatch.md beside the brief, and the worker's start prompt names it beside the
+  brief. An earlier version inserted the lines into the brief itself, and the brief
   is the file the Hand has just written: the harness hands a changed file the Hand has open back to
   the Hand, so every dispatch re-injected the whole brief into the Hand's own context, where it was
   paid for again on every call until a compaction - measured at 249 echoes of 95 briefs, up to nine
@@ -144,9 +144,18 @@
   The dispatch file is composed in full on every dispatch, so a re-dispatch writes exactly what it
   knows and nothing an earlier dispatch left behind. It is this script's own file: its first line is
   a heading this script composes, and a file at that path not opening with it is refused by name
-  rather than overwritten. It is removed when a re-dispatch has nothing left to add, and it is never
-  indexed: it is derived from the brief beside it and from files the index already lists, so
-  Get-IndexableFiles excludes it as it excludes the read-first\ copies.
+  rather than overwritten. Every dispatch writes one, because every dispatch has at least the
+  background-process wait below to name, and it is never indexed: it is derived from the brief
+  beside it and from files the index already lists, so Get-IndexableFiles excludes it as it
+  excludes the read-first\ copies.
+
+  EVERY WORKER IS HANDED THE BACKGROUND-PROCESS WAIT, bin\Wait-BackgroundProcess.ps1, copied to
+  read-first\ and named in the dispatch file under its own heading, whatever the project. A worker
+  that starts a dev server in the background and waits on it by eye misses the line saying it is up
+  or the crash that killed it, and a worker in another repository can reach nothing of kingshand's
+  but the brief's own directory - so the copy is what it runs. `muster`'s brief template owns when it
+  must be used. A -ReadPath with the same file name is refused, because the two would land on one
+  leaf.
 
   The reverse also holds. A standing file the King has REMOVED must stop reaching the worker, so
   where this script's own composed line for that file was in its earlier dispatch file, the copy in
@@ -253,8 +262,9 @@
   Everything else refused here is about a path that is known exactly, with nothing being read out of
   anything: a -ReadPath that is not on disk, a directory where a file was meant, a -ReadPath naming
   the family's own file this script attaches itself, two entries whose file names would collide in
-  the staging directory, a standing file that is there and cannot be opened, and a dispatch file
-  that is somebody else's or cannot be written to.
+  the staging directory - the background-process wait's own leaf included - a standing file that is
+  there and cannot be opened, the background-process wait missing from this installation, and a
+  dispatch file that is somebody else's or cannot be written to.
 
   The usage refusal is the one exception to that shape, and it is about a number rather than a path.
   bin\Usage.psm1 owns where the number comes from and what its three answers mean; the only thing
@@ -747,6 +757,33 @@ foreach ($p in @($ReadPath | Where-Object { $_ -and $_.Trim() })) {
                "convention every index entry pointing at them already uses. Nothing was created.")
     }
     $staged[$leaf] = $resolved
+}
+
+# THE BACKGROUND-PROCESS WAIT, handed to EVERY worker whatever its project. A worker that starts a
+# dev server in the background and waits on it by eye misses the line saying it is up, or misses the
+# crash that killed it, and a worker in another repository cannot reach anything of kingshand's but
+# the brief's own directory. So the script is copied beside the brief on every dispatch and named in
+# the dispatch file; `muster`'s brief template owns when the worker must use it.
+#
+# It lands in read-first\ under its own leaf, the staging directory and leaf-name space the -ReadPath
+# copies share, so a -ReadPath with the same file name would land on it - and it is refused here,
+# before anything is created, rather than one silently replacing the other. Nothing else writes that
+# leaf: the standing files are all .md.
+#
+# Its source is this installation's own bin\, so a copy that cannot be opened is a broken install,
+# refused by name rather than dispatched without the wait.
+$waitLeaf   = 'Wait-BackgroundProcess.ps1'
+$waitSource = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot $waitLeaf))
+if ($staged.ContainsKey($waitLeaf)) {
+    throw ("Read first names $($staged[$waitLeaf]), and every dispatch copies kingshand's own " +
+           "background-process wait to read-first under that same name, $waitLeaf. One would " +
+           "overwrite the other. Pass the file under a distinct name. Nothing was created.")
+}
+try { [System.IO.File]::OpenRead($waitSource).Dispose() }
+catch {
+    throw ("The background-process wait at $waitSource, which every worker is handed, could not be " +
+           "opened ($($_.Exception.Message)). This installation is missing part of itself - " +
+           "restore the file before dispatching. Nothing was created.")
 }
 
 # What this dispatch attaches on its own, because nobody has to remember to. Order follows
@@ -1270,25 +1307,32 @@ if ($InCheckout) {
     }
 }
 
-# The whole dispatch file, or nothing. Composed in full every time rather than patched, so a
-# re-dispatch writes exactly what this dispatch knows and nothing an earlier one left behind.
-$dispatchLines = @()
-if ($autoLines.Count -gt 0 -or $checkoutLines.Count -gt 0) {
-    $dispatchLines = @(
-        $dispatchHeading, '',
-        ("Dispatch wrote this file beside your brief, ``$BriefPath``, and it is part of that brief: " +
-         'every line here binds you exactly as the brief does. The brief itself was not edited.')
-    )
-    if ($autoLines.Count -gt 0) {
-        $dispatchLines += @('', '## Read first', $autoLeadIn) + $autoLines
-    }
-    if ($checkoutLines.Count -gt 0) {
-        $dispatchLines += @('') + $checkoutLines
-    }
+# The section naming the background-process wait, on every dispatch. It names the copy and points
+# at the rule; the rule itself is the brief's, from muster's template, and is not restated here.
+$waitLines = @(
+    '## Waiting on a background process',
+    ("- ``$(Join-Path $readFirstDir $waitLeaf)`` - a runnable copy of kingshand's background-process " +
+     'wait, put here by dispatch. Wait on any server or long process you start in the background ' +
+     'through it and nothing else - your brief''s `## Background processes` section owns the rule, ' +
+     'and the script''s own header lists its parameters.')
+)
+
+# The whole dispatch file. Composed in full every time rather than patched, so a re-dispatch writes
+# exactly what this dispatch knows and nothing an earlier one left behind. It always has something
+# to say now, because every dispatch hands over the background-process wait.
+$dispatchLines = @(
+    $dispatchHeading, '',
+    ("Dispatch wrote this file beside your brief, ``$BriefPath``, and it is part of that brief: " +
+     'every line here binds you exactly as the brief does. The brief itself was not edited.')
+)
+if ($autoLines.Count -gt 0) {
+    $dispatchLines += @('', '## Read first', $autoLeadIn) + $autoLines
 }
-$dispatchWrite  = $dispatchLines.Count -gt 0 -and
-                  (($previousLines -join "`n") -cne ($dispatchLines -join "`n"))
-$dispatchRemove = $dispatchLines.Count -eq 0 -and $previousOurs
+$dispatchLines += @('') + $waitLines
+if ($checkoutLines.Count -gt 0) {
+    $dispatchLines += @('') + $checkoutLines
+}
+$dispatchWrite = ($previousLines -join "`n") -cne ($dispatchLines -join "`n")
 
 # Refused BEFORE anything is created, like every other refusal here. A dispatch file that cannot be
 # written would leave the copies on disk with nothing telling the worker to open them - the failure
@@ -1299,7 +1343,7 @@ $dispatchRemove = $dispatchLines.Count -eq 0 -and $previousOurs
 # or an ACL denying the write reaches the write below exactly the same way. Disposed at once - this
 # asks the question, it is not the write. A file that is not there yet is created in the brief's own
 # directory, the same directory the copies go into.
-if (($dispatchWrite -or $dispatchRemove) -and (Test-Path -LiteralPath $dispatchFile -PathType Leaf)) {
+if ($dispatchWrite -and (Test-Path -LiteralPath $dispatchFile -PathType Leaf)) {
     try { [System.IO.File]::Open($dispatchFile, 'Open', 'ReadWrite', 'None').Dispose() }
     catch {
         $why = $_.Exception.Message
@@ -1322,17 +1366,18 @@ if (($dispatchWrite -or $dispatchRemove) -and (Test-Path -LiteralPath $dispatchF
 # and the auto-attach loop above refused any leaf already in it, so no copy here can land on
 # another. The order is the Hand's files first, then the project's, and it does not matter - by this
 # point every name is distinct.
-if ($staged.Count -gt 0 -or $autoStaged.Count -gt 0) {
-    if (-not (Test-Path -LiteralPath $readFirstDir)) {
-        New-Item -ItemType Directory -Force -Path $readFirstDir | Out-Null
-    }
-    foreach ($leaf in $staged.Keys) {
-        Copy-Item -LiteralPath $staged[$leaf] -Destination (Join-Path $readFirstDir $leaf) -Force
-    }
-    foreach ($a in $autoStaged) {
-        Copy-Item -LiteralPath $a.path -Destination (Join-Path $readFirstDir $a.leaf) -Force
-    }
+#
+# The background-process wait is copied on every dispatch, so the directory always exists by the end.
+if (-not (Test-Path -LiteralPath $readFirstDir)) {
+    New-Item -ItemType Directory -Force -Path $readFirstDir | Out-Null
 }
+foreach ($leaf in $staged.Keys) {
+    Copy-Item -LiteralPath $staged[$leaf] -Destination (Join-Path $readFirstDir $leaf) -Force
+}
+foreach ($a in $autoStaged) {
+    Copy-Item -LiteralPath $a.path -Destination (Join-Path $readFirstDir $a.leaf) -Force
+}
+Copy-Item -LiteralPath $waitSource -Destination (Join-Path $readFirstDir $waitLeaf) -Force
 
 # And the worker is told, because a copy nothing names reaches nobody. Written AFTER the copies, so
 # the file never names one that failed to arrive. Not indexed: it is derived from the brief beside
@@ -1341,10 +1386,7 @@ if ($staged.Count -gt 0 -or $autoStaged.Count -gt 0) {
 # the next ordinary re-dispatch of a brief that had said nothing applied.
 if ($dispatchWrite) {
     Set-Content -LiteralPath $dispatchFile -Encoding utf8 -Value $dispatchLines
-} elseif ($dispatchRemove) {
-    Remove-Item -LiteralPath $dispatchFile -Force
 }
-$dispatchNamed = $dispatchLines.Count -gt 0
 
 # The copy of a standing file that is no longer there. Each path was composed above from a leaf this
 # script owns, confirmed to be a file, and confirmed to be named by this script's own earlier line,
@@ -1569,20 +1611,13 @@ if ($state -eq 'blocked') {
 # One line, so the brief cannot be lost in transit and the worker has to open the file. The worker
 # reads the rest from disk, which is also what lets it re-read its own brief mid-task.
 #
-# The dispatch file is named here whenever this dispatch wrote one, because it is the only thing
-# that tells the worker it exists: nothing in the brief mentions it, by design.
-$prompt = if ($dispatchNamed) {
-    "Read the file $BriefPath in full - it is your brief and the complete statement of your " +
-    "task - and then the file $dispatchFile, which dispatch wrote beside it and which binds you " +
-    "exactly as the brief does. Carry out both exactly as written. Treat every requirement, " +
-    "exclusion and Done-means item in them as binding. If you cannot read either file, stop " +
-    "immediately and report that instead of guessing at the task."
-} else {
-    "Read the file $BriefPath in full - it is your brief and the complete statement of " +
-    "your task - then carry it out exactly as written. Treat every requirement, exclusion " +
-    "and Done-means item in it as binding. If you cannot read that file, stop immediately " +
-    "and report that instead of guessing at the task."
-}
+# The dispatch file is named here on every dispatch, because every dispatch writes one and this is
+# the only thing that tells the worker it exists: nothing in the brief mentions it, by design.
+$prompt = "Read the file $BriefPath in full - it is your brief and the complete statement of your " +
+          "task - and then the file $dispatchFile, which dispatch wrote beside it and which binds " +
+          "you exactly as the brief does. Carry out both exactly as written. Treat every " +
+          "requirement, exclusion and Done-means item in them as binding. If you cannot read " +
+          "either file, stop immediately and report that instead of guessing at the task."
 
 # No -Wait: the caller arms the watch, as a background job running bin\Watch.ps1, and its
 # completion is what wakes the Hand. Waiting here would hold the Hand for the whole first turn.
