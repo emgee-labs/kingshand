@@ -1492,8 +1492,64 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $null = Invoke-Dispatch -Fixture $f -Name 'T-1901'
             [System.IO.File]::ReadAllText($f.BriefPath).Contains('## Working in the checkout') |
                 Should -BeFalse
-            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse `
-                -Because 'a worktree dispatch with nothing to attach has nothing to add'
+            (Get-DispatchText $f).Contains('## Working in the checkout') | Should -BeFalse `
+                -Because 'a worktree dispatch has no checkout to warn about'
+        }
+    }
+
+    # Every worker is handed bin\Wait-BackgroundProcess.ps1, because a worker in another
+    # repository reaches nothing of kingshand's but the brief's own directory.
+    Context 'the background-process wait every worker is handed' {
+        BeforeAll {
+            Set-AgentStartState
+            $script:WaitSource = Join-Path $PSScriptRoot '..' 'bin' 'Wait-BackgroundProcess.ps1'
+            $script:Hand       = New-DispatchFixture 'wait-handed'
+            $script:HandResult = Invoke-Dispatch -Fixture $script:Hand -Name 'T-9601'
+            $script:HandCopy   = Join-Path $script:Hand.BriefDir 'read-first' 'Wait-BackgroundProcess.ps1'
+        }
+
+        It 'copies the script beside the brief, byte for byte' {
+            Test-Path -LiteralPath $script:HandCopy -PathType Leaf | Should -BeTrue
+            (Get-FileHash -LiteralPath $script:HandCopy).Hash |
+                Should -Be (Get-FileHash -LiteralPath $script:WaitSource).Hash
+        }
+
+        It 'names the copy in the dispatch file under its own heading' {
+            $lines = @(Get-Content -LiteralPath (Get-DispatchFilePath $script:Hand))
+            $at = [array]::IndexOf($lines, '## Waiting on a background process')
+            $at | Should -BeGreaterThan 0
+            $lines[$at + 1].Contains($script:HandCopy) | Should -BeTrue
+            $lines[$at + 1] | Should -BeLike '*`## Background processes` section owns the rule*'
+        }
+
+        # The copy is what the worker runs, from inside the repository it is working on.
+        It 'runs from inside the worker''s own repository and answers ready' {
+            $log = Join-Path $script:Hand.BriefDir 'serve.log'
+            Set-Content -LiteralPath $log -Value @('building', 'compiled successfully') -Encoding utf8
+            Push-Location $script:HandResult.worktree
+            try {
+                $r = & $script:HandCopy -LogPath $log -ReadyPattern 'compiled successfully' 6>$null
+            } finally { Pop-Location }
+            $LASTEXITCODE | Should -Be 0
+            $r.outcome | Should -Be 'ready'
+            $r.reason  | Should -Be 'pattern'
+        }
+
+        # One leaf in read-first\, so a -ReadPath under the same name would overwrite the copy or be
+        # overwritten by it. Refused before anything exists, whichever way round the case runs.
+        It 'refuses a -ReadPath with the same file name, with nothing created' {
+            $f = New-DispatchFixture 'wait-collision'
+            $other = Join-Path $f.DataPath 'Wait-BackgroundProcess.ps1'
+            Set-Content -LiteralPath $other -Value '# somebody else''s script' -Encoding utf8
+            Set-ReadFirstBrief -Fixture $f -Leaf @('Wait-BackgroundProcess.ps1')
+
+            { & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9602' -BriefPath $f.BriefPath `
+                -DataPath $f.DataPath -ReadPath $other } |
+                Should -Throw '*background-process wait*Nothing was created*'
+            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $f.Repo '.claude\worktrees\T-9602') | Should -BeFalse
+            (Get-CallLines $f).Count | Should -Be 0
         }
     }
 
@@ -3186,16 +3242,20 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $prompt[0] | Should -BeLike "*$(Get-DispatchFilePath $f)*"
         }
 
-        It 'names no dispatch file in the prompt when it wrote none' {
+        # Every dispatch hands over the background-process wait, so even a project with no standing
+        # file gets a dispatch file - with no Read first lead-in, because nothing standing came.
+        It 'names the dispatch file in the prompt when the project has no standing file' {
             Set-AgentStartState
             $f = New-DispatchFixture 'standing-prompt-plain'
             Register-FixtureProject -Fixture $f | Out-Null
             Set-ReadFirstBrief -Fixture $f -Body @('- Nothing beyond this brief.')
 
             Invoke-Dispatch -Fixture $f -Name 'T-9037' | Out-Null
-            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            $text = Get-DispatchText $f
+            $text | Should -BeLike '*## Waiting on a background process*'
+            $text | Should -Not -BeLike '*attached by dispatch from this project*'
             $prompt = @(Get-CallLines $f | Where-Object { $_ -like 'agent prompt*' })
-            $prompt[0] | Should -Not -BeLike '*.dispatch.md*'
+            $prompt[0] | Should -BeLike "*$(Get-DispatchFilePath $f)*"
         }
 
         # The path is this script's own only when its first line says so. A file somebody else put
@@ -3667,8 +3727,12 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             Remove-Item -LiteralPath $rules -Force
             Invoke-Dispatch -Fixture $f -Name 'T-9032' | Out-Null
 
-            # Nothing left to add, so the dispatch file goes with its last line.
-            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            # No standing file left, so the lead-in goes with its last line - and the dispatch file
+            # stays, naming only the background-process wait every dispatch hands over.
+            $gone = Get-DispatchText -Fixture $f
+            $gone | Should -Not -BeLike '*attached by dispatch from this project*'
+            $gone.Contains("$($script:RF)rules-$name.md") | Should -BeFalse
+            $gone | Should -BeLike '*## Waiting on a background process*'
             Test-Path -LiteralPath (Join-Path $f.BriefDir "read-first\rules-$name.md") | Should -BeFalse
             # The Hand's own line is left exactly as it was.
             (Get-BriefText -Fixture $f) | Should -Be $brief
@@ -4226,8 +4290,9 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             Remove-FixtureFamily -Fixture $f -Project $name
             Invoke-Dispatch -Fixture $f -Name 'T-9115' | Out-Null
 
-            # Nothing left to attach, so the dispatch file goes and the brief is as the Hand wrote it.
-            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            # Nothing standing left to attach, so the family's line goes, and the brief is as the Hand
+            # wrote it.
+            (Get-DispatchText -Fixture $f).Contains("$($script:RF)family-acme.md") | Should -BeFalse
             Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first\family-acme.md') | Should -BeFalse
             (Get-BriefText -Fixture $f) | Should -BeLike '*Nothing beyond this brief - the index was checked*'
 
