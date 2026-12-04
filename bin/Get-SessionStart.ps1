@@ -785,7 +785,15 @@ Add-Line '  Pulse: arm it once, as a harness-tracked background job:'
 # A quote inside the path is doubled for the same reason - it is the only other character that
 # could end the string early. One segment per Join-Path argument, so the path carries this system's
 # own separator: a backslash in it is a literal file name character on macOS and Linux.
-Add-Line ("      Import-Module '" + (Join-Path $script:Root 'bin' 'Usage.psm1').Replace("'", "''") + "'")
+# Where KINGSHAND_HOME is set it is the root, and the shell the Hand runs this in inherits it from
+# the same process this hook did, so naming the variable keeps the line runnable without a second
+# copy of the root. Unset, the root is this copy's own location and has to be written out.
+$usageModule = if (-not [string]::IsNullOrWhiteSpace($env:KINGSHAND_HOME)) {
+    "(Join-Path `$env:KINGSHAND_HOME 'bin' 'Usage.psm1')"
+} else {
+    "'" + (Join-Path $script:Root 'bin' 'Usage.psm1').Replace("'", "''") + "'"
+}
+Add-Line "      Import-Module $usageModule"
 Add-Line '      Watch-UsagePulse'
 Add-Line '    It runs until the session ends rather than for a set number of ticks, and it speaks'
 Add-Line '    only when something has changed - so say in one line that it is on, because a quiet'

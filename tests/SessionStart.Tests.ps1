@@ -1646,8 +1646,23 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
                  'and-a-third-to-take-it-well-past-the-mark') -join [IO.Path]::DirectorySeparatorChar
         $f = New-RealisticFixture (Join-Path $deep 'realistic-long')
         $f.Root.Length | Should -BeGreaterOrEqual 120 -Because 'the case is about a long root'
-        $text = Get-Digest $f -QueueToon (New-RealisticQueue)
+        # Run as an installation at that root is: its own copy of the script, and KINGSHAND_HOME
+        # pointing at it the way install.ps1 leaves it, so the runnable commands are built from the
+        # long root too rather than from the checkout running the suite.
+        Copy-Item -Recurse -LiteralPath (Split-Path $script:DigestScript -Parent) -Destination $f.Root
+        $savedHome = $env:KINGSHAND_HOME
+        $savedScript = $script:DigestScript
+        try {
+            $env:KINGSHAND_HOME = $f.Root
+            $script:DigestScript = Join-Path $f.Root 'bin' 'Get-SessionStart.ps1'
+            $text = Get-Digest $f -QueueToon (New-RealisticQueue)
+        } finally {
+            $script:DigestScript = $savedScript
+            if ($null -eq $savedHome) { Remove-Item Env:\KINGSHAND_HOME -ErrorAction SilentlyContinue }
+            else                      { $env:KINGSHAND_HOME = $savedHome }
+        }
 
+        $text.Contains('HOME MISMATCH') | Should -BeFalse -Because 'the copy is the installation'
         $text.Length | Should -BeLessOrEqual $script:Limit -Because (
             "a long root must not carry the digest over $($script:Limit); this was $($text.Length)")
         $named = @($text -split "`r?`n" | Where-Object { $_.Contains($f.Root) })
