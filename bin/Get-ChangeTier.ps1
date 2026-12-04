@@ -66,8 +66,8 @@
     AreaDepth  optional, 1 to 20.
     Areas      optional, a table of area name to a list of patterns.
     ReviewSkipLines
-               optional, 0 to 100000: the changed-line count under which a logic-tier change skips
-               the cold review. Read by bin\ColdReview.psm1, which owns the default; nothing here
+               optional, 0 to 100000: the changed-line count under which a style- or logic-tier
+               change skips the cold review. Read by bin\ColdReview.psm1, which owns the default; nothing here
                acts on it beyond checking it and handing it back.
 
   Patterns are written with forward slashes, the way git names paths; one holding a backslash would
