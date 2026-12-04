@@ -934,6 +934,20 @@ Describe 'A cold review request watch' {
         $l | Should -BeLike "REVIEW REQUESTED T-1 - *already asks for a review of bbbbbbbbbbbb*Start-ColdReview -Worker T-1*"
     }
 
+    It 'points at the reviewer already staged for the request, never asks for a second' {
+        Set-Content -LiteralPath $script:req -Encoding utf8 -Value @(
+            '# Cold review requested', '', "head: $('b' * 40)")
+        $stage = Join-Path $script:data 'T-1-review' 'read-first'
+        $null = New-Item -ItemType Directory -Force -Path $stage
+        Set-Content -LiteralPath (Join-Path $stage 'request.md') -Encoding utf8 -Value @(
+            '# Cold review request - what was asked', '', "head: $('b' * 40)", "base: $('c' * 40)")
+        Mock -ModuleName Watch Start-Sleep { throw 'should not wait' }
+        $l = Watch-ReviewRequest -Name 'T-1' -DataPath $script:data
+        Assert-OneLine $l
+        $l | Should -BeLike 'REVIEWER STARTED T-1 - *T-1-review*Watch.ps1 worker T-1-review*Complete-ColdReview -Worker T-1*'
+        $l | Should -Not -BeLike '*REVIEW REQUESTED*'
+    }
+
     It 'waits for a new request when the one already there has its result' {
         Set-Content -LiteralPath $script:req -Encoding utf8 -Value @(
             '# Cold review requested', '', "head: $('b' * 40)")

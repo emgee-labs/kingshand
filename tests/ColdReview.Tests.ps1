@@ -501,6 +501,23 @@ Describe 'Handing findings back' {
             Should -BeFalse
     }
 
+    It 'refuses to stage a second reviewer for the commit one is already reviewing, keeping its findings' {
+        $repo = New-ColdRepo
+        $null = Add-LogicChange -Repo $repo -Lines 40
+        $data = New-ColdDir
+        $wd = New-WorkerDir -Data $data
+        $null = Invoke-ColdWait -Repo $repo -Directory $wd -Request
+        $null = Start-ColdReview -Worker 'T-1' -RepoPath $repo -Base main -DataPath $data `
+                    -DispatchScript (New-DispatchStub).script -WarningAction SilentlyContinue
+        Set-Content -LiteralPath (Join-Path $data 'T-1-review' 'report.md') -Value 'verdict: clear' -Encoding utf8
+        $stub = New-DispatchStub
+        { Start-ColdReview -Worker 'T-1' -RepoPath $repo -Base main -DataPath $data `
+              -DispatchScript $stub.script -WarningAction SilentlyContinue } | Should -Throw '*already staged*'
+        Test-Path -LiteralPath $stub.log | Should -BeFalse
+        (Complete-ColdReview -Worker 'T-1' -DataPath $data -WarningAction SilentlyContinue).verdict |
+            Should -Be 'clear'
+    }
+
     It 'refuses when the reviewer has written no findings at all' {
         $data = New-ColdDir
         $null = New-WorkerDir -Data $data

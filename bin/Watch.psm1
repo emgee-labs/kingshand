@@ -765,7 +765,8 @@ function Get-ColdReviewFileHead {
 # A worker's request for a cold review, data\<id>\review-request.md, until the worker records it.
 # One line. A request already there when the watch is armed, with no result yet for the commit it
 # names, is answered at once - it was recorded while nothing was watching, after a restart or
-# between a timeout and its re-arm. Otherwise "written" means exactly what it means for a report:
+# between a timeout and its re-arm - and where a reviewer is already staged for that commit, the
+# answer says so rather than asking for another. Otherwise "written" means exactly what it means for a report:
 # there, and changed since the watch started. Only the two files' `head:` lines are read -
 # bin\ColdReview.psm1 reads the commit when the Hand acts on this line, and muster owns what the
 # Hand does [rule:muster/cold-review].
@@ -787,6 +788,14 @@ function Watch-ReviewRequest {
     $asked = Get-ColdReviewFileHead -Path $path -Heading '# Cold review requested'
     if ($asked -and $asked -ne (Get-ColdReviewFileHead -Path (Join-Path $dir 'review-result.md') `
                                     -Heading '# Cold review result')) {
+        $staged = Get-ColdReviewFileHead -Path (Join-Path $DataPath "$Name-review" 'read-first' 'request.md') `
+                      -Heading '# Cold review request - what was asked'
+        if ($staged -eq $asked) {
+            return ("REVIEWER STARTED $Name - a cold reviewer is already staged as $Name-review for " +
+                    "$($asked.Substring(0, 12)), and no result for it is written. Next: arm " +
+                    "``Watch.ps1 worker $Name-review``, and once its report is written run " +
+                    "Complete-ColdReview -Worker $Name; never start a second reviewer.")
+        }
         return ("REVIEW REQUESTED $Name - $path already asks for a review of " +
                 "$($asked.Substring(0, 12)) and no result for it is written. Next: " +
                 "Start-ColdReview -Worker $Name from bin\ColdReview.psm1, as muster's cold " +

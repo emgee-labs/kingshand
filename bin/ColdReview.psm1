@@ -359,6 +359,12 @@ function New-ColdReviewStage {
         }
     }
     Assert-OwnFile -Path $reqOut -Heading $script:StageHeading
+    if ((Test-Path -LiteralPath $reqOut -PathType Leaf) -and
+        (@(Get-Content -LiteralPath $reqOut -ErrorAction Stop) -ccontains "head: $headSha")) {
+        throw ("A reviewer is already staged as $Name for $($headSha.Substring(0, 12)), and staging it " +
+               'again would set its findings aside. Arm Watch.ps1 worker for it and hand its report ' +
+               'back with Complete-ColdReview. Nothing was written.')
+    }
     if (Test-Path -LiteralPath $diffOut -PathType Container) {
         throw "$diffOut is a directory. Nothing was written."
     }
