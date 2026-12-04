@@ -1011,6 +1011,14 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
                 -DataPath $Fixture.DataPath | Out-Null
         }
 
+        # The leaves dispatch staged in read-first\. Every dispatch stages the background-process
+        # wait, so a dispatch that attached nothing else stages exactly that one.
+        function Get-StagedLeaves {
+            param([Parameter(Mandatory)]$Fixture)
+            $dir = Join-Path $Fixture.BriefDir 'read-first'
+            if (-not (Test-Path -LiteralPath $dir)) { return , @() }
+            , @(Get-ChildItem -LiteralPath $dir -File | ForEach-Object Name | Sort-Object)
+        }
         function Get-CallLines {
             param([Parameter(Mandatory)]$Fixture)
             if (-not (Test-Path -LiteralPath $Fixture.CallLog)) { return @() }
@@ -1519,7 +1527,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $at = [array]::IndexOf($lines, '## Waiting on a background process')
             $at | Should -BeGreaterThan 0
             $lines[$at + 1].Contains($script:HandCopy) | Should -BeTrue
-            $lines[$at + 1] | Should -BeLike '*`## Background processes` section owns the rule*'
+            $lines[$at + 1].Contains('`## Background processes` section owns the rule') | Should -BeTrue
         }
 
         # The copy is what the worker runs, from inside the repository it is working on.
@@ -3320,7 +3328,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
         }
 
         # A project with neither file dispatches exactly as it did before either existed.
-        It 'attaches nothing and stages no directory for a project with neither file' {
+        It 'attaches nothing and stages only the background-process wait for a project with neither file' {
             Set-AgentStartState
             $f = New-DispatchFixture 'standing-neither'
             Register-FixtureProject -Fixture $f | Out-Null
@@ -3328,8 +3336,8 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $before = Get-BriefText -Fixture $f
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9006').id | Should -Be 'T-9006'
-            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
-            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            Get-StagedLeaves -Fixture $f | Should -Be @('Wait-BackgroundProcess.ps1')
+            (Get-DispatchText $f) | Should -Not -BeLike '*attached by dispatch from this project*'
             (Get-BriefText -Fixture $f) | Should -Be $before
         }
 
@@ -3342,7 +3350,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             Set-ReadFirstBrief -Fixture $f -Body @('- Nothing beyond this brief.')
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9007').id | Should -Be 'T-9007'
-            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            Get-StagedLeaves -Fixture $f | Should -Be @('Wait-BackgroundProcess.ps1')
         }
 
         # The gate's premise is that a -ReadPath is evidence the Hand went through the index for
@@ -3946,7 +3954,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $r = & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9017' `
                 -BriefPath $f.BriefPath -DataPath $f.DataPath -WarningAction SilentlyContinue
             $r.id | Should -Be 'T-9017'
-            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            Get-StagedLeaves -Fixture $f | Should -Be @('Wait-BackgroundProcess.ps1')
         }
 
         It 'refuses to register a project name that could not be composed into a file name' {
@@ -4089,7 +4097,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $before = Get-BriefText -Fixture $f
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9103').id | Should -Be 'T-9103'
-            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            Get-StagedLeaves -Fixture $f | Should -Be @('Wait-BackgroundProcess.ps1')
             (Get-BriefText -Fixture $f) | Should -Be $before
         }
 
@@ -4104,7 +4112,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $before = Get-BriefText -Fixture $f
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9104').id | Should -Be 'T-9104'
-            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            Get-StagedLeaves -Fixture $f | Should -Be @('Wait-BackgroundProcess.ps1')
             (Get-BriefText -Fixture $f) | Should -Be $before
         }
 

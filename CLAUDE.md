@@ -265,6 +265,7 @@ rather than trusting a list; a list here goes stale and has twice.
 | `bin\Watch.ps1`, `bin\Watch.psm1` | the Hand's four watches as short verbs - a worker, the gate run on its branch, both, or the worker's report being written - each one background job that prints nothing while it waits and one line naming the outcome and what to do next |
 | `bin\GateRunWait.psm1` | the one wait on a gate run, built on that reader: block until the run moves away from the baseline taken at the first readable read, and say why the wait ended - a read it could not take is counted rather than taken for a change or for quiet, and a timeout is the absence of an outcome rather than one |
 | `bin\WorkItemLink.psm1` | every call that reaches the work item tracker for `writ`: read an item, attach a pull request as a link, move it to the in-review state only from a state the configuration names, discover and cache a repository's GUID, and the re-read that is the only thing that says it worked |
+| `bin\Wait-BackgroundProcess.ps1` | a worker's one wait on a server or long process it started in the background: its log, port and process checked every 30 seconds, ending ready, failed with the line that says why, timed-out at a hard limit, or unreadable. Dispatch copies it beside every brief, and `muster` owns when a worker must use it [rule:muster/background-wait] |
 
 ## Skills
 
