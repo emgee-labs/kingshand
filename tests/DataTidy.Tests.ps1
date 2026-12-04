@@ -104,6 +104,14 @@ Describe 'a staged copy of closed work' {
         @($r.removed) | Should -Contain $copy
         Test-Path -LiteralPath $skill | Should -BeTrue
     }
+
+    It 'finds the background wait''s original in the installation''s bin' {
+        $wait = New-File (Join-Path $script:H 'bin\Wait-BackgroundProcess.ps1') 'wait'
+        $copy = New-File (Join-Path $script:H 'data\T-1\read-first\Wait-BackgroundProcess.ps1') 'wait'
+        $r = Invoke-Tidy $script:H -Apply
+        @($r.removed) | Should -Contain $copy
+        Test-Path -LiteralPath $wait | Should -BeTrue
+    }
 }
 
 Describe 'work that is not closed keeps everything' {
