@@ -1654,6 +1654,23 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             (Get-CallLines $f).Count | Should -Be 0
         }
 
+        It 'still names the checks file in the command line when the brief passed it by hand' {
+            Set-AgentStartState
+            $f = New-DispatchFixture 'tier-by-hand'
+            $null = Register-FixtureProject -Fixture $f
+            $src = Join-Path $f.DataPath 'checks-acme-web.psd1'
+            Set-Content -LiteralPath $src -Encoding utf8 -Value @(
+                "@{ Typecheck = 'tsc'; Checks = @{ style = @(); logic = @(); shared = @() } }")
+            Set-ReadFirstBrief -Fixture $f -Body @(
+                "- ``$($f.BriefDir)$($script:Sep)$($script:RF)checks-acme-web.psd1`` - the checks, copied from ``$src``.")
+
+            & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9705' `
+                -BriefPath $f.BriefPath -DataPath $f.DataPath -ReadPath $src | Out-Null
+            $copy = Join-Path $f.BriefDir 'read-first' 'checks-acme-web.psd1'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+            (Get-DispatchText $f).Contains("-ChecksPath '$copy'") | Should -BeTrue
+        }
+
         # A checks file the King removes stops reaching the worker, and the command line stops
         # naming it, on the next dispatch of the same brief.
         It 'retires the checks file''s copy and drops it from the command line once it is gone' {

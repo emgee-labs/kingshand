@@ -1394,7 +1394,11 @@ $tierCopy = Join-Path $readFirstDir $tierLeaf
 $quote    = { param($s) "'" + ($s -replace "'", "''") + "'" }
 $tierCall = "& $(& $quote $tierCopy) -Base $(& $quote $base)"
 $checksLeaf = if ($project) { "checks-$project.psd1" } else { '' }
-if ($checksLeaf -and @($autoStaged | Where-Object { $_.leaf -eq $checksLeaf }).Count -gt 0) {
+$checksStaged = $checksLeaf -and (
+    @($autoStaged | Where-Object { $_.leaf -eq $checksLeaf }).Count -gt 0 -or
+    ($staged.ContainsKey($checksLeaf) -and
+     $staged[$checksLeaf].Equals($standing[$checksLeaf].path, (Get-PathComparison))))
+if ($checksStaged) {
     $tierCall += " -ChecksPath $(& $quote (Join-Path $readFirstDir $checksLeaf))"
 }
 $tierLines = @(

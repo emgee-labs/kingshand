@@ -376,6 +376,12 @@ Describe 'Get-ChangeTier - a checks file that cannot be trusted' {
         @{ Case = 'an area depth out of range'; Lines = @(
                "@{ Typecheck = 'tsc'; Checks = @{ style = @(); logic = @(); shared = @() }; AreaDepth = 0 }");
            Problem = '*AreaDepth*' }
+        @{ Case = 'a shared pattern written with backslashes'; Lines = @(
+               "@{ Typecheck = 'tsc'; Checks = @{ style = @(); logic = @(); shared = @() }; Patterns = @{ shared = @('src\shared\*') } }");
+           Problem = '*Patterns.shared with a backslash*' }
+        @{ Case = 'an area pattern written with backslashes'; Lines = @(
+               "@{ Typecheck = 'tsc'; Checks = @{ style = @(); logic = @(); shared = @() }; Areas = @{ app = @('src\app\*') } }");
+           Problem = "*area 'app' with a backslash*" }
     ) {
         $r = Invoke-Tier -Repo $script:Changed -ChecksPath (New-ChecksFile $Lines)
         $r.exit | Should -Be 2

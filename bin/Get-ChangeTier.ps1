@@ -63,6 +63,9 @@
     AreaDepth  optional, 1 to 20.
     Areas      optional, a table of area name to a list of patterns.
 
+  Patterns are written with forward slashes, the way git names paths; one holding a backslash would
+  never match, so it is refused rather than left to switch its tier off in silence.
+
     @{
         Typecheck = 'npm run typecheck'
         Checks    = @{
@@ -325,6 +328,10 @@ function Read-ChecksFile {
             if ($null -eq $list) {
                 return "The checks file $Path gives Patterns.$k as something other than a list of patterns."
             }
+            if (@($list | Where-Object { $_.Contains('\') }).Count -gt 0) {
+                return ("The checks file $Path writes a pattern under Patterns.$k with a backslash; " +
+                        'patterns match paths written with forward slashes, so write / instead.')
+            }
             if ($k -eq 'style') { $style = $list } else { $shared = $list }
         }
     }
@@ -346,6 +353,10 @@ function Read-ChecksFile {
             $list = ConvertTo-StringList $data.Areas[$name]
             if ($null -eq $list -or [string]::IsNullOrWhiteSpace("$name")) {
                 return "The checks file $Path gives the area '$name' as something other than a list of patterns."
+            }
+            if (@($list | Where-Object { $_.Contains('\') }).Count -gt 0) {
+                return ("The checks file $Path writes a pattern for the area '$name' with a backslash; " +
+                        'patterns match paths written with forward slashes, so write / instead.')
             }
             $areas["$name"] = $list
         }
