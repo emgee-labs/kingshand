@@ -13,13 +13,16 @@
 
   WHAT IS WATCHED
 
-    -LogPath         the file the process's output goes to. Mandatory: a crash is found in the log,
-                     so a wait with no log could only ever time out on one.
+    -LogPath         the one file the process's stdout and stderr both go to. Mandatory: a crash is
+                     found in the log, so a wait with no log could only ever time out on one - and
+                     Node writes its heap out-of-memory line to stderr, so a log holding stdout
+                     alone never sees it.
     -Port            a TCP port on this machine that answers once the server is up. 0 is not
                      watched.
     -ReadyPattern    a regular expression a log line matches once the server is up. '' is not
                      watched.
-    -ProcessId       a process that must stay alive for the whole wait. 0 is not watched.
+    -ProcessId       a process that must stay alive for the whole wait. 0 is not watched, so pass
+                     it whenever the id is known: it is what catches a crash that writes no line.
     -FailurePattern  more regular expressions a log line matches when the process has failed, on
                      top of the defaults, which always apply.
 
@@ -86,8 +89,8 @@
   Never throws. Run it as one background command and let its exit be what wakes you: a slow serve
   takes longer than a foreground tool call is allowed to run.
 .EXAMPLE
-  # A dev server on port 4200, started with its output in serve.log.
-  $p = Start-Process npm -ArgumentList 'start' -RedirectStandardOutput serve.log -PassThru
+  # A dev server on port 4200, started with stdout and stderr together in serve.log.
+  $p = Start-Process cmd -ArgumentList '/c', 'npm start > serve.log 2>&1' -PassThru
   & .\Wait-BackgroundProcess.ps1 -Port 4200 -ProcessId $p.Id -LogPath serve.log
 .EXAMPLE
   # Ready when the log says so, with a 20-minute limit.
