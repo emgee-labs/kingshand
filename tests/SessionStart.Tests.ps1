@@ -129,9 +129,16 @@ BeforeAll {
     # -QueueToon puts a stand-in tasks-axi first on PATH that answers with exactly those lines, so a
     # case can drive the queue - held decisions, an answer that will not decode - without a backlog.
     # Without it the real tasks-axi reads the fixture's own empty root.
+    #
+    # -OwnProcess runs the script in a child pwsh rather than in this one. A case that runs a copy of
+    # the installation from another root needs it: the script imports its modules with -Force, so
+    # in-process it loads every module a second time from the copy's bin\, and the session keeps
+    # both. Every later file that mocks one of those modules then fails on "Multiple script or
+    # manifest modules named ...". The child inherits the environment, PATH shim included, and the
+    # digest comes back through Clixml so its text is exactly what the script returned.
     function Get-Digest {
         param([Parameter(Mandatory)]$Fixture, [switch]$Json, [switch]$ResolveLavishStatePath,
-              [string[]]$QueueToon)
+              [string[]]$QueueToon, [switch]$OwnProcess)
         $lavish = @{}
         if (-not $ResolveLavishStatePath) { $lavish['LavishStatePath'] = $Fixture.LavishState }
         $savedPath = $env:PATH
@@ -145,20 +152,40 @@ BeforeAll {
                 -Cmd @("type `"$queue`"") -Sh @("cat '$($queue.Replace("'", "'\''"))'")
             $env:PATH = $shim + [IO.Path]::PathSeparator + $env:PATH
         }
+        $digestArgs = @{
+            DataPath         = $Fixture.Data
+            StatePath        = $Fixture.State
+            RegistryPath     = $Fixture.Registry
+            BudgetPath       = $Fixture.Budget
+            InstructionsPath = $Fixture.Instructions
+            VersionPath      = $Fixture.Version
+            PrereqScript     = $Fixture.Prereq
+            QueueRoot        = $Fixture.Root
+            MaintainerPath   = $Fixture.Maintainer
+            ReleaseRepoPath  = $Fixture.ReleaseRepo
+            Json             = [bool]$Json
+        } + $lavish
         try {
-        & $script:DigestScript `
-            -DataPath         $Fixture.Data `
-            -StatePath        $Fixture.State `
-            -RegistryPath     $Fixture.Registry `
-            -BudgetPath       $Fixture.Budget `
-            -InstructionsPath $Fixture.Instructions `
-            -VersionPath      $Fixture.Version `
-            -PrereqScript     $Fixture.Prereq `
-            -QueueRoot        $Fixture.Root `
-            -MaintainerPath   $Fixture.Maintainer `
-            -ReleaseRepoPath  $Fixture.ReleaseRepo `
-            @lavish `
-            -Json:$Json
+            if (-not $OwnProcess) { return (& $script:DigestScript @digestArgs) }
+
+            $own = Join-Path $TestDrive ('own-process-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Force -Path $own | Out-Null
+            $argsFile = Join-Path $own 'args.xml'
+            $outFile  = Join-Path $own 'out.xml'
+            $runner   = Join-Path $own 'run.ps1'
+            $digestArgs | Export-Clixml -LiteralPath $argsFile
+            Set-Content -LiteralPath $runner -Encoding utf8 -Value @(
+                'param([string]$Script, [string]$ArgsFile, [string]$OutFile)'
+                '$a = Import-Clixml -LiteralPath $ArgsFile'
+                '$r = & $Script @a'
+                'Export-Clixml -LiteralPath $OutFile -InputObject $r'
+            )
+            $null = & ([Environment]::ProcessPath) -NoProfile -NonInteractive -File $runner `
+                -Script $script:DigestScript -ArgsFile $argsFile -OutFile $outFile 2>&1
+            if (-not (Test-Path -LiteralPath $outFile)) {
+                throw "the digest run in its own process wrote no result (exit $LASTEXITCODE)"
+            }
+            Import-Clixml -LiteralPath $outFile
         } finally { $env:PATH = $savedPath }
     }
 
@@ -175,6 +202,13 @@ BeforeAll {
         }
         Add-Content -Path $Fixture.Registry -Encoding utf8 -Value @('', $Line, "      path: $Path")
     }
+}
+
+# The digest script imports its modules with -Force in this process, and one case runs a copied
+# installation. Neither may leave a second copy of a bin\ module behind for the files after this one.
+AfterAll {
+    Import-Module (Join-Path $PSScriptRoot 'ModuleIsolation.psm1') -Force
+    Assert-NoStrayModuleCopy -BinPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'bin')
 }
 
 # regency's rule used to be "record it, never answer it". This change deliberately overrides it: a
@@ -1659,14 +1693,15 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
         $f.Root.Length | Should -BeGreaterOrEqual 120 -Because 'the case is about a long root'
         # Run as an installation at that root is: its own copy of the script, and KINGSHAND_HOME
         # pointing at it the way install.ps1 leaves it, so the runnable commands are built from the
-        # long root too rather than from the checkout running the suite.
+        # long root too rather than from the checkout running the suite. In its own process, because
+        # in this one the copy's modules would stay loaded beside the suite's own.
         Copy-Item -Recurse -LiteralPath (Split-Path $script:DigestScript -Parent) -Destination $f.Root
         $savedHome = $env:KINGSHAND_HOME
         $savedScript = $script:DigestScript
         try {
             $env:KINGSHAND_HOME = $f.Root
             $script:DigestScript = Join-Path $f.Root 'bin' 'Get-SessionStart.ps1'
-            $text = Get-Digest $f -QueueToon (New-RealisticQueue)
+            $text = Get-Digest $f -QueueToon (New-RealisticQueue) -OwnProcess
         } finally {
             $script:DigestScript = $savedScript
             if ($null -eq $savedHome) { Remove-Item Env:\KINGSHAND_HOME -ErrorAction SilentlyContinue }
