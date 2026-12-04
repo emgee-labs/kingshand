@@ -166,6 +166,29 @@ function Add-Line {
     $script:Lines.Add($Text)
 }
 
+# THE INSTALLATION ROOT IS SAID ONCE, ON THE HOME LINE, AND EVERY PATH UNDER IT IS PRINTED RELATIVE
+# TO IT. Printed whole, the root sat on six lines of this digest, so the digest grew by six
+# characters for every character of the checkout path, and a realistic installation went over the
+# inline limit from a long enough folder with nothing else changed (`kh-digest-length-long-path`).
+#
+# The root is data\'s parent, because data\ is the one directory every installation has at its root
+# and the other paths here all hang off the same root - so a digest run against another root, as the
+# suite runs it, is said relative to that root and not to the copy the script happens to live in. A
+# path outside it is printed whole, and so is everything when no root can be read: a relative path
+# against a root nobody named would be a path nobody can open.
+#
+# NOT used for a command printed to be copied and run, nor for a path a review surface's poll takes.
+# Those are absolute, because a relative path resolves against wherever the reader happens to be.
+function Format-DigestPath {
+    param([string]$Path)
+    if (-not $script:ShownRoot) { return $Path }
+    if (-not (Test-PathWithin -Path $Path -Root $script:ShownRoot)) { return $Path }
+    try {
+        $rel = [IO.Path]::GetRelativePath($script:ShownRoot, $Path)
+        if ($rel -eq '.') { 'HOME' } else { $rel }
+    } catch { $Path }
+}
+
 # An exception message can be a paragraph, and a diagnostic line in a bounded digest cannot be.
 function Format-Fault {
     param([Parameter(Mandatory)][string]$Message)
@@ -312,6 +335,20 @@ function Add-BoundedList {
 
 Add-Line ("=== KINGSHAND SESSION START - " + (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + " UTC ===")
 
+# The root every relative path below hangs off - see Format-DigestPath.
+$script:ShownRoot = $null
+try {
+    $parent = Split-Path -Path $DataPath -Parent
+    if (-not [string]::IsNullOrWhiteSpace($parent)) {
+        $script:ShownRoot = [IO.Path]::GetFullPath($parent)
+    }
+} catch { $script:ShownRoot = $null }
+if ($script:ShownRoot) {
+    Add-Line "HOME: $($script:ShownRoot) - a path below that is not written in full is relative to it."
+} else {
+    Add-Line "HOME: unreadable from the data directory '$DataPath' - every path below is written in full."
+}
+
 # --------------------------------------------------------------------------------
 # 0. First run. The SessionStart hook ships inside the repository, so this digest
 #    fires on a fresh clone before anything is installed. The skills load from
@@ -360,7 +397,7 @@ if ($script:NotSetUp) {
 Add-Line ''
 Add-Line 'CONTEXT'
 Add-Line ''
-Add-Line "----- BEGIN instructions.md ($InstructionsPath) -----"
+Add-Line "----- BEGIN instructions.md ($(Format-DigestPath $InstructionsPath)) -----"
 try {
     if (-not (Test-PathQuiet $InstructionsPath)) {
         # ABSENT is a fact with a meaning, and it is not the same fact as an empty file. The King
@@ -591,7 +628,7 @@ try {
         if ($snap.registry.present) {
             Add-Line "  Projects: none registered - nothing can be dispatched until $next."
         } else {
-            Add-Line "  Projects: no registry at $RegistryPath - nothing can be dispatched until $next."
+            Add-Line "  Projects: no registry at $(Format-DigestPath $RegistryPath) - nothing can be dispatched until $next."
         }
     } else {
         $busy = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -793,7 +830,7 @@ try {
         Add-Line '  Surfaces: no home directory to resolve lavish-axi''s session store against, so no'
         Add-Line '            review surface could be checked.'
     } elseif (-not (Test-PathQuiet $LavishStatePath)) {
-        Add-Line "  Surfaces: no session store at $LavishStatePath, so none has been opened on this"
+        Add-Line "  Surfaces: no session store at $(Format-DigestPath $LavishStatePath), so none has been opened on this"
         Add-Line '            machine yet and there is nothing to re-arm.'
     } else {
         $store    = Get-Content -LiteralPath $LavishStatePath -Raw -ErrorAction Stop | ConvertFrom-Json
@@ -803,7 +840,7 @@ try {
         if ($null -eq $sessions) {
             # The tool did not say, which is not the same as the tool saying there are none. Read
             # as "none" it would answer "nothing is waiting" to a question nobody asked it.
-            Add-Line "  Surfaces: the session store at $LavishStatePath named no sessions at all, so"
+            Add-Line "  Surfaces: the session store at $(Format-DigestPath $LavishStatePath) named no sessions at all, so"
             Add-Line '            which surfaces are open was not established.'
         } else {
             $rows    = @($sessions.PSObject.Properties | ForEach-Object { $_.Value })
@@ -815,10 +852,10 @@ try {
             $live  = @($holding | Where-Object { (Get-Field $_ 'status') -cne 'ended' })
 
             if ($holding.Count -eq 0) {
-                Add-Line "  Surfaces: none of the $($mine.Count) under $DataPath is holding anything nobody"
+                Add-Line "  Surfaces: none of the $($mine.Count) under $(Format-DigestPath $DataPath) is holding anything nobody"
                 Add-Line '            has collected.'
             } else {
-                Add-Line "  Surfaces: $($holding.Count) of $($mine.Count) under $DataPath hold something nobody"
+                Add-Line "  Surfaces: $($holding.Count) of $($mine.Count) under $(Format-DigestPath $DataPath) hold something nobody"
                 Add-Line '            has collected. `muster`''s `## The review surface` owns what a return'
                 Add-Line '            means, and each is named with the absolute path its poll takes.'
             }
@@ -840,7 +877,7 @@ try {
         }
     }
 } catch {
-    Add-Line ("  Surfaces: the session store at $LavishStatePath could not be read - " +
+    Add-Line ("  Surfaces: the session store at $(Format-DigestPath $LavishStatePath) could not be read - " +
               (Format-Fault $_.Exception.Message))
 }
 
@@ -851,7 +888,7 @@ try {
 #    never cut; everything else is a count, and the command that lists it is named.
 # --------------------------------------------------------------------------------
 Add-Line ''
-Add-Line "QUEUE  (tasks-axi ready --include-held, from $QueueRoot)"
+Add-Line "QUEUE  (tasks-axi ready --include-held, from $(Format-DigestPath $QueueRoot))"
 if (-not $script:Queue.ok) {
     Add-Line ("  QUEUE: $($script:Queue.error) Nothing here says what is queued - run " +
               'tasks-axi ready --include-held yourself.')
@@ -1051,7 +1088,7 @@ try {
 
     if ($indexCount -gt 0 -or $unindexedCount -gt 0) {
         Add-Line ''
-        Add-Line "INDEX  ($DataPath\index.md, and index\<project>.md per project)"
+        Add-Line "INDEX  ($(Format-DigestPath (Join-Path $DataPath 'index.md')), and index\<project>.md per project)"
         if ($indexCount -gt 0) {
             $files   = if ($drift.indexed -eq 1) { 'file' }  else { 'files' }
             $indexes = if ($indexCount -eq 1)    { 'index' } else { 'indexes' }
@@ -1132,12 +1169,12 @@ try {
     foreach ($f in $plan.files) {
         $memoryBlock.Add('')
         if ($f.state -eq 'pointer') {
-            $memoryBlock.Add(("----- NOT PRINTED $($f.name) ($($f.path)) - $($f.characters) characters, " +
+            $memoryBlock.Add(("----- NOT PRINTED $($f.name) ($(Format-DigestPath $f.path)) - $($f.characters) characters, " +
                               'over the inline limit. Read it in full before acting on anything it ' +
                               'might govern. -----'))
             continue
         }
-        $memoryBlock.Add("----- BEGIN $($f.name) ($($f.path)) -----")
+        $memoryBlock.Add("----- BEGIN $($f.name) ($(Format-DigestPath $f.path)) -----")
         switch ($f.state) {
             # ABSENT is a fact with a meaning, and it is not the same fact as an empty file. One
             # says nothing has been recorded yet; the other says someone recorded nothing.
@@ -1152,7 +1189,8 @@ try {
     $memoryBlock.Add('')
     $memoryBlock.Add('MEMORY: king.md and learnings.md could not be planned - ' +
                      (Format-Fault $_.Exception.Message) + ' Read both in full: ' +
-                     (Join-Path $DataPath 'king.md') + ' and ' + (Join-Path $DataPath 'learnings.md') + '.')
+                     (Format-DigestPath (Join-Path $DataPath 'king.md')) + ' and ' +
+                     (Format-DigestPath (Join-Path $DataPath 'learnings.md')) + '.')
 }
 
 foreach ($line in $memoryHead)  { Add-Line $line }
