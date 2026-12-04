@@ -397,6 +397,17 @@ Describe 'two cross-wired installations are named rather than left to confuse' {
         $text.Contains('Run install.ps1 -Force here to claim it') | Should -BeTrue
     }
 
+    It 'names the variable''s root once, on the HOME line, when that is where it reads from' {
+        $f = New-Fixture 'cross-wired-home'
+        $env:KINGSHAND_HOME = $f.Root
+        $lines = @((Get-Digest $f) -split "`r?`n")
+        $lines | Should -Contain '  but KINGSHAND_HOME points at HOME, so everything below is read from there.'
+        $here = Split-Path (Split-Path $script:DigestScript -Parent) -Parent
+        $lines | Should -Contain "  This copy lives at $here" -Because 'the one path the HOME line does not show'
+        @($lines | Where-Object { $_.Contains($f.Root) -and -not $_.StartsWith('UPDATE_CHECK:') }).Count |
+            Should -Be 1 -Because 'only the HOME line names the root'
+    }
+
     It 'stays silent when the variable agrees with this copy' {
         $env:KINGSHAND_HOME = Split-Path (Split-Path $script:DigestScript -Parent) -Parent
         (Get-Digest (New-Fixture 'home-agrees')).Contains('HOME MISMATCH') |
@@ -904,7 +915,7 @@ Describe 'the index reaches the session as a location and two counts, never as c
         $f = New-Fixture 'index-present'
         Add-IndexedFile -Fixture $f -Relative 'data\brand.md' -Summary 'settled brand: logo, favicon, tagline' -Project 'emgeelabs-site'
         $text = Get-Digest $f
-        $text.Contains("INDEX  ($($f.Data)\index.md, and index\<project>.md per project)") |
+        $text.Contains("INDEX  ($(Join-Path 'data' 'index.md'), and index\<project>.md per project)") |
             Should -BeTrue -Because 'a session that cannot find the index cannot read it'
         $text.Contains('1 file listed across 1 index - read the one for a project before writing a brief against it.') |
             Should -BeTrue
@@ -1634,7 +1645,75 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
     It 'names a memory file that does not fit, with its path, and tells the reader to read it' {
         $line = @($script:RealText -split "`r?`n" | Where-Object { $_ -like '----- NOT PRINTED king.md*' })[0]
         $line | Should -Not -BeNullOrEmpty
-        $line | Should -BeLike "*$(Join-Path $script:Real.Data 'king.md')*Read it in full*"
+        $line.Contains("($(Join-Path 'data' 'king.md'))") | Should -BeTrue -Because 'relative to the HOME line'
+        $line | Should -BeLike '*Read it in full*'
+    }
+
+    # The installation root is said once and every path under it relative to it, so the digest grows
+    # by one copy of the root rather than one per path it names. Measured before the change: 10,189
+    # characters from a long checkout, and 10,983 here from a 204-character root.
+    It 'stays under the limit from a long installation root, naming the root once' {
+        $deep = ('a-deliberately-long-folder-name-for-the-root', 'and-another-one-nested-under-it',
+                 'and-a-third-to-take-it-well-past-the-mark') -join [IO.Path]::DirectorySeparatorChar
+        $f = New-RealisticFixture (Join-Path $deep 'realistic-long')
+        $f.Root.Length | Should -BeGreaterOrEqual 120 -Because 'the case is about a long root'
+        # Run as an installation at that root is: its own copy of the script, and KINGSHAND_HOME
+        # pointing at it the way install.ps1 leaves it, so the runnable commands are built from the
+        # long root too rather than from the checkout running the suite.
+        Copy-Item -Recurse -LiteralPath (Split-Path $script:DigestScript -Parent) -Destination $f.Root
+        $savedHome = $env:KINGSHAND_HOME
+        $savedScript = $script:DigestScript
+        try {
+            $env:KINGSHAND_HOME = $f.Root
+            $script:DigestScript = Join-Path $f.Root 'bin' 'Get-SessionStart.ps1'
+            $text = Get-Digest $f -QueueToon (New-RealisticQueue)
+        } finally {
+            $script:DigestScript = $savedScript
+            if ($null -eq $savedHome) { Remove-Item Env:\KINGSHAND_HOME -ErrorAction SilentlyContinue }
+            else                      { $env:KINGSHAND_HOME = $savedHome }
+        }
+
+        $text.Contains('HOME MISMATCH') | Should -BeFalse -Because 'the copy is the installation'
+        $text.Length | Should -BeLessOrEqual $script:Limit -Because (
+            "a long root must not carry the digest over $($script:Limit); this was $($text.Length)")
+        $named = @($text -split "`r?`n" | Where-Object { $_.Contains($f.Root) })
+        # UPDATE_CHECK carries the release check's own failure message, which names the checkout and
+        # is cut to 200 characters, so it is bounded whatever the root - and the fixture is not a git
+        # repository, so that line is always there. Every other mention would be a second copy.
+        $others = @($named | Where-Object { -not $_.StartsWith('UPDATE_CHECK:') })
+        $others.Count | Should -Be 1 -Because "only the HOME line names the root, not: $($others -join ' | ')"
+        $others[0] | Should -Be "HOME: $($f.Root) - a path below that is not written in full is relative to it."
+        $text.Contains("----- BEGIN instructions.md (instructions.md) -----") | Should -BeTrue
+        $text.Contains("QUEUE  (tasks-axi ready --include-held, from HOME)") | Should -BeTrue
+    }
+
+    It 'prints a path outside the root whole' {
+        $f = New-Fixture 'outside-root'
+        $text = & $script:DigestScript -DataPath $f.Data -StatePath $f.State -RegistryPath $f.Registry `
+            -BudgetPath $f.Budget -InstructionsPath (Join-Path $TestDrive 'elsewhere' 'instructions.md') `
+            -VersionPath $f.Version -PrereqScript $f.Prereq -QueueRoot $f.Root `
+            -MaintainerPath $f.Maintainer -ReleaseRepoPath $f.ReleaseRepo -LavishStatePath $f.LavishState
+        $text = $text -join "`n"
+        $text.Contains("----- BEGIN instructions.md ($(Join-Path $TestDrive 'elsewhere' 'instructions.md')) -----") |
+            Should -BeTrue
+    }
+
+    # A data directory given as a bare relative name has no parent to read a root from. Said as
+    # unreadable, with every path whole, rather than relative to a root nobody named.
+    It 'says the root is unreadable, and prints every path whole, when the data directory names none' {
+        $f = New-Fixture 'no-root'
+        Push-Location -LiteralPath $f.Root
+        try {
+            $text = & $script:DigestScript -DataPath 'data' -StatePath $f.State -RegistryPath $f.Registry `
+                -BudgetPath $f.Budget -InstructionsPath $f.Instructions -VersionPath $f.Version `
+                -PrereqScript $f.Prereq -QueueRoot $f.Root -MaintainerPath $f.Maintainer `
+                -ReleaseRepoPath $f.ReleaseRepo -LavishStatePath $f.LavishState
+        } finally { Pop-Location }
+        $text = $text -join "`n"
+        $text.Contains("HOME: unreadable from the data directory 'data' - every path below is written in full.") |
+            Should -BeTrue
+        $text.Contains("----- BEGIN instructions.md ($($f.Instructions)) -----") | Should -BeTrue
+        $text.Contains("from $($f.Root))") | Should -BeTrue
     }
 
     It 'names every hold on a decision of the King''s, by id, and counts the rest' {
