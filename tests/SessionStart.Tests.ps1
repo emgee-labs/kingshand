@@ -397,6 +397,17 @@ Describe 'two cross-wired installations are named rather than left to confuse' {
         $text.Contains('Run install.ps1 -Force here to claim it') | Should -BeTrue
     }
 
+    It 'names the variable''s root once, on the HOME line, when that is where it reads from' {
+        $f = New-Fixture 'cross-wired-home'
+        $env:KINGSHAND_HOME = $f.Root
+        $lines = @((Get-Digest $f) -split "`r?`n")
+        $lines | Should -Contain '  but KINGSHAND_HOME points at HOME, so everything below is read from there.'
+        $here = Split-Path (Split-Path $script:DigestScript -Parent) -Parent
+        $lines | Should -Contain "  This copy lives at $here" -Because 'the one path the HOME line does not show'
+        @($lines | Where-Object { $_.Contains($f.Root) -and -not $_.StartsWith('UPDATE_CHECK:') }).Count |
+            Should -Be 1 -Because 'only the HOME line names the root'
+    }
+
     It 'stays silent when the variable agrees with this copy' {
         $env:KINGSHAND_HOME = Split-Path (Split-Path $script:DigestScript -Parent) -Parent
         (Get-Digest (New-Fixture 'home-agrees')).Contains('HOME MISMATCH') |

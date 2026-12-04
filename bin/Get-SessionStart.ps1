@@ -372,7 +372,10 @@ if (-not [string]::IsNullOrWhiteSpace($configuredHome) -and
     Add-Line ''
     Add-Line 'HOME MISMATCH'
     Add-Line "  This copy lives at $derivedHome"
-    Add-Line "  but KINGSHAND_HOME points at $configuredHome, so everything below is read from there."
+    $configuredShown = if ($script:ShownRoot -and (Test-SamePath $configuredHome $script:ShownRoot)) {
+        'HOME'
+    } else { $configuredHome }
+    Add-Line "  but KINGSHAND_HOME points at $configuredShown, so everything below is read from there."
     Add-Line '  Two installations are cross-wired. Run install.ps1 -Force here to claim it, or clear'
     Add-Line '  the variable to let each copy use its own.'
 }
