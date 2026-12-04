@@ -178,7 +178,8 @@ asked for; `survey` is a curated answer to "what needs me" that only the user ev
   when [rule:annex/family-index].
 - `data\checks-<project>.psd1` - the checks each tier of change runs for one project, read by the
   change classifier rather than by a worker. Absent means every tier runs everything. `muster` owns
-  it [rule:muster/change-sized-checks].
+  it [rule:muster/change-sized-checks]. Its `ReviewSkipLines` sets when a small change skips its
+  cold review [rule:muster/cold-review].
 
 **All four reach a worker mechanically. `bin\Dispatch-Worker.ps1` attaches whichever of them
 exist to every brief for that project and names each copy in the file it writes beside the
@@ -197,6 +198,9 @@ nothing else.
 - `data\<id>\report.md` - the worker's durable findings, written by the worker before it
   finishes. It survives teardown - the worktree and session go, this stays - so a
   fresh session can pick the work up. Never delete it as part of cleanup.
+- `data\<id>\review-request.md` and `data\<id>\review-result.md` - a helper's request for its cold
+  review and the result handed back, and `data\<id>-review\` - the cold reviewer's brief directory,
+  holding only what it is allowed to read. `muster` owns all three [rule:muster/cold-review].
 - `data\<id>\<stamp>-land.html` - rendered for lavish at a landing gate, one file per decision.
   `muster` owns the name and when a gate takes a new one [rule:muster/review-surface].
 - `data\away\<stamp>.jsonl` - one away period's journal: a record per outcome, written as it
@@ -265,11 +269,13 @@ rather than trusting a list; a list here goes stale and has twice.
 | `bin\NightsWatch.psm1` | night's watch's guards: which queued items are provably decided, whether a pull request may be merged now and the head it is bound to, what the usage window says to do next, the gate-commit rescue, the timer across a reset, and the restart prompt |
 | `bin\AwayJournal.psm1` | the away journal: the away flag's `since:` read in one place, one journal opened per away period, one record written as each outcome happens, and a return digest that reads that file or says plainly it could not |
 | `bin\GateRun.psm1` | what a no-mistakes gate run is doing, read from the fields that say so: the run, each step with its own status, whether it is parked and on what, and the findings to decide on - decoded rather than matched, and an output it cannot read comes back as unreadable rather than as a state word |
-| `bin\Watch.ps1`, `bin\Watch.psm1` | the Hand's four watches as short verbs - a worker, the gate run on its branch, both, or the worker's report being written - each one background job that prints nothing while it waits and one line naming the outcome and what to do next |
+| `bin\Watch.ps1`, `bin\Watch.psm1` | the Hand's five watches as short verbs - a worker, the gate run on its branch, both, the worker's report being written, or its request for a cold review - each one background job that prints nothing while it waits and one line naming the outcome and what to do next |
 | `bin\GateRunWait.psm1` | the one wait on a gate run, built on that reader: block until the run moves away from the baseline taken at the first readable read, and say why the wait ended - a read it could not take is counted rather than taken for a change or for quiet, and a timeout is the absence of an outcome rather than one |
 | `bin\WorkItemLink.psm1` | every call that reaches the work item tracker for `writ`: read an item, attach a pull request as a link, move it to the in-review state only from a state the configuration names, discover and cache a repository's GUID, and the re-read that is the only thing that says it worked |
 | `bin\Wait-BackgroundProcess.ps1` | a worker's one wait on a server or long process it started in the background: its log, port and process checked every 30 seconds, ending ready, failed with the line that says why, timed-out at a hard limit, or unreadable. Dispatch copies it beside every brief, and `muster` owns when a worker must use it [rule:muster/background-wait] |
 | `bin\Get-ChangeTier.ps1` | sorts a worker's change into style, logic or shared from the paths its diff touches - unreadable or empty never reads as style - and names the checks that tier runs from the project's checks file, or says to run everything where there is none. Dispatch copies it beside every brief, and `muster` owns when a worker runs it [rule:muster/change-sized-checks] |
+| `bin\ColdReview.psm1` | the Hand's side of the cold review: whether a change is reviewed or skips it, decided off the committed diff, the reviewer's brief directory staged with the request and the diff and nothing else, the reviewer dispatched in one call, and its findings handed back to the helper waiting on them [rule:muster/cold-review] |
+| `bin\Wait-ColdReview.ps1` | a helper's side of the cold review: record the commit to review, then wait for the result or the recorded skip, ending clear, findings, skipped, timed-out at a hard limit, or unreadable. Dispatch copies it beside every brief |
 
 ## Skills
 

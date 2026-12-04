@@ -4,13 +4,15 @@
   The Hand's watches as one short command each, printing nothing while it waits and exactly one
   line when it ends: the outcome, and what to do next.
 .DESCRIPTION
-  Four verbs, each the whole of a watch the Hand used to write out by hand:
+  Five verbs, each the whole of a watch the Hand used to write out by hand:
 
     worker   <id>   a worker, until it needs the Hand - Watch-Worker
     gate     <id>   the gate run on that worker's branch, until it parks or ends - Watch-GateRun
     delivery <id>   both: the worker, then the gate it started if it went idle while that runs -
                     Watch-Delivery
     report   <id>   data\<id>\report.md, until the worker writes it - Watch-Report
+    review   <id>   data\<id>\review-request.md, until the worker asks for its cold review -
+                    Watch-ReviewRequest
 
   bin\Watch.psm1 owns every outcome and the wording of every line; this script only resolves the
   id and prints what the module returns. The worker's worktree and branch come from the durable
@@ -30,10 +32,12 @@
   & $env:KINGSHAND_HOME\bin\Watch.ps1 gate -RepoPath C:\repos\acme-api -Branch feature-x
 .EXAMPLE
   & $env:KINGSHAND_HOME\bin\Watch.ps1 report T-1001
+.EXAMPLE
+  & $env:KINGSHAND_HOME\bin\Watch.ps1 review T-1001
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('worker', 'gate', 'delivery', 'report')]
+    [Parameter(Mandatory, Position = 0)][ValidateSet('worker', 'gate', 'delivery', 'report', 'review')]
     [string]$Verb,
     [Parameter(Position = 1)][string]$Id = '',
     [string]$RepoPath = '',
@@ -62,6 +66,10 @@ try {
         'report' {
             if (-not $Id) { 'NOT ARMED report - no worker id was given. Next: name the worker.' ; break }
             Watch-Report -Name $Id @timing
+        }
+        'review' {
+            if (-not $Id) { 'NOT ARMED review - no worker id was given. Next: name the worker.' ; break }
+            Watch-ReviewRequest -Name $Id @timing
         }
         default {
             $repo = $RepoPath; $br = $Branch

@@ -421,6 +421,33 @@ not sized by this. Three two-line fixes once sat about two hours each behind a f
 full tests and a browser run (`data\kh-change-sized-checks\report.md`).
 <!-- rule:muster/change-sized-checks -->
 
+**`Cold review` is a fixed section of every brief whose Done-means block commits a change** -
+`local-only`, `direct-PR` and the three `no-mistakes` blocks - and never of a `review-only` brief or
+a read-only investigation. **A second helper reviews the change cold before it leaves this machine:
+from what was asked and the diff alone, never from the implementing helper's report, notes or
+reasoning**, because a reviewer handed the first helper's account of its work agrees with it.
+Cold is enforced by what is staged rather than asked for: the reviewer is an ordinary dispatch whose
+worktree is cut at the commit under review and whose brief directory holds the request, the diff
+and its brief, and nothing else - the project's standing files arrive through dispatch as they do
+for every worker, and the implementing helper's directory is never copied from or granted. The
+request is the ticket text where the work came in as a ticket, and the brief's `Goal`,
+`Requirements` and `Browser checks` sections otherwise. The reviewer works the checklist in its
+brief template under Step 4's cold review, which is the one place it is written.
+**Trivial changes skip it, and the skip is decided off the diff, never by a helper**: a `style`
+or `logic` change under the project's `ReviewSkipLines` - a key of
+`data\checks-<project>.psd1`, 20 changed lines where the file names none - skips, and the skip is
+recorded with its reason where the helper's wait reads it; `shared`, unreadable or uncountable is
+reviewed. `bin\ColdReview.psm1` owns the default and the decision. **The review runs in parallel
+and ends in a hard wait**: the helper asks for it once its change is committed and carries on with
+its own checks, and before the review gate, a push, a pull request or stopping on the branch it
+waits through `bin\Wait-ColdReview.ps1`, which ends only on the result, the recorded skip, or its
+time limit. It then fixes each blocking finding or says in `report.md` why not. **The reviewer
+never starts a dev server**: its brief names the one already running for that repository to reuse,
+and with none it does no browser check and says so. The same review runs on a teammate's pull
+request and delivers only its findings. Pieces kept coming back from human reviewers that neither
+the helper's own review nor the gate had raised (`data\kh-independent-review-layer\report.md`).
+<!-- rule:muster/cold-review -->
+
 Write `$env:KINGSHAND_HOME\data\<id>\brief.md`:
 
 ```markdown
@@ -470,6 +497,20 @@ there is one. Run every command its answer lists under `run`, typecheck first; w
 it lists, never fewer, and a `## Browser checks` section below is never skipped. If your change
 grows, classify again. In `report.md`, under `## Change size`, write the tier, the files that
 decided it, each check run with its result, and each check skipped with the reason it gave.
+
+## Cold review  <- delete this whole section on a review-only brief or a read-only investigation
+A second helper reviews your change cold - from this brief's request and the diff, never from your
+report - while you run your own checks, and nothing leaves this machine before its result is in.
+Once your change is committed, run the request line under `## Cold review` in the dispatch file
+beside this brief: it records your commit and returns at once. Request once. Then carry on with
+your checks. Before you run the review gate, push, open a pull request or stop on the branch, run
+the wait line as one background command and act on how it ends: `clear` - carry on; `findings` -
+read `<the resolved KINGSHAND_HOME>\data\<id>\review-result.md`, fix each finding marked
+`Blocks: yes` or say in `report.md` why not, and carry on without asking for a second review;
+`skipped` - carry on. Anything else - `timed-out`, `unreadable`, `not-armed` - is not a result: do
+not run the gate, push or open a pull request; write the line it printed into `report.md` and end
+your turn. In `report.md`, under `## Cold review`, write how it ended and, for each finding, what
+you did with it.
 
 ## Browser checks  <- delete this whole section unless the task renders something to look at
 Read `<the resolved KINGSHAND_HOME>\data\<id>\read-first\SKILL.md` - the browser procedure, named
@@ -1226,7 +1267,8 @@ names beside the brief - the family's last of the four, saying in so many words 
 own file wins where the two disagree. An `-InCheckout` dispatch puts its checkout warnings there
 too, and every dispatch names the copy of the background-process wait it stages beside the brief
 [rule:muster/background-wait] and the copy of the change classifier with the command line that runs
-it [rule:muster/change-sized-checks]. It writes no line for a file you passed
+it [rule:muster/change-sized-checks]. It names the copy of the cold-review wait with its two
+command lines as well [rule:muster/cold-review]. It writes no line for a file you passed
 yourself - that one you already named - and the file is composed afresh on every dispatch, so
 re-dispatching adds nothing. Retire one of those files and re-dispatch the same ticket, and its line
 goes and dispatch deletes the copy, so removing a standing file is enough to stop it reaching a
@@ -1391,6 +1433,8 @@ holding on a worker idle on its own background shells, because herdr's wait retu
   Its completion is what wakes you; an untracked process wakes nothing and you will not notice it
   finish any more than you noticed the worker.
 - Arm **one watch per dispatched worker**. Three workers means three watches, each with its own id.
+  A brief carrying `## Cold review` adds its `review` watch beside that one, as the cold review
+  below says.
 - `BLOCKED` is a wake reason, not a working state. A worker that goes `blocked` is sitting on an
   interactive prompt it cannot get past on its own, and it needs the user - surface it immediately
   and load `rally`. This is the failure that cost five hours of silence, and catching it is the
@@ -1446,6 +1490,121 @@ holding on a worker idle on its own background shells, because herdr's wait retu
   tell the user plainly that they will need to ask.
 
 Tell the user one line per worker that dispatch happened, then stop talking.
+
+### The cold review
+
+`muster`'s cold review rule above owns why and when [rule:muster/cold-review]; this is the doing.
+**For a brief carrying `## Cold review`, arm `& $env:KINGSHAND_HOME\bin\Watch.ps1 review <id>`
+beside its first watch.** It ends `REVIEW REQUESTED` once the helper records its commit, and then
+the whole review is one call:
+
+```powershell
+Import-Module $env:KINGSHAND_HOME\bin\ColdReview.psm1 -Force
+$c = Start-ColdReview -Worker "<id>" -RepoPath "<repo>" -Base "<the base recorded for <id>>"
+```
+
+Add `-RequestPath` naming a file holding the ticket text where the work came in as a ticket, and
+`-ServerPort` where a dev server for that repository is already running - the only server the
+reviewer may use. Dispatch warns that the reviewer is based on the commit this call names; that is
+expected, because a reviewer raises no pull request. `$c.line` says what happened. **`SKIPPED`**
+means the skip and its reason are recorded where the helper's wait reads them, and there is nothing
+more to do. **`DISPATCHED`** means a reviewer is running as `<id>-review`: record it from
+`$c.dispatch` exactly as any worker is recorded above, with no backlog item of its own, and arm
+`Watch.ps1 worker <id>-review`. When it settles with its report written, hand the findings back to
+the helper waiting on them:
+
+```powershell
+Complete-ColdReview -Worker "<id>" -Project "<project>"
+```
+
+Then clean the reviewer up as Step 8b cleans up `review-only` work. **Never write the helper's
+result yourself**: a report with no verdict line is refused by name, and the fix is to prompt the
+reviewer to add one. A helper whose wait ended without a result has stopped by its brief, and reaches you as
+a blocker at Step 6.
+
+**The same review runs on a teammate's pull request**, and it delivers only its findings. Fetch the
+pull request's branch, save its ticket text to a file, and call it with a review id of its own:
+
+```powershell
+$c = Start-ColdReview -Name "<review id>" -RepoPath "<repo>" -Base "<its target branch>" `
+                      -Head "<the fetched head>" -RequestPath "<the ticket text file>"
+```
+
+It never skips - the King asked for it by name. Record it and arm its `worker` watch as above, and
+when it settles relay `data\<review id>\report.md` as findings. Nothing is pushed, posted or
+commented: putting any of it on the pull request is a separate action hard rule 2 gates.
+
+**The reviewer's brief is composed from the block below and nothing else, and the checklist in it is
+written here and nowhere else.** `bin\ColdReview.psm1` reads the fenced block under the marker line,
+fills its `{{...}}` values, and writes it beside the staged request and diff, so editing this block
+is how the checklist changes.
+
+<!-- cold-review-brief -->
+```markdown
+## The review
+Review one change cold, the way a careful colleague reviews a pull request, and write what you find
+to one findings file. You review from what was asked and the diff alone: you are not given the
+implementing helper's report, notes or reasoning, and you do not go looking for them.
+
+## Read first
+- `{{REQUEST}}` - what was asked: the ticket text, or the Goal and Requirements the change was made
+  against. Read it in full.
+- `{{DIFF}}` - the change, as git's diff from `{{BASE}}` to `{{HEAD}}`. Read it in full.
+- The project's standing files the dispatch file beside this brief names. Read them in full.
+- The repository's own contributor guidance, in your working copy - contributing notes, agent
+  instructions, style guides and lint configuration, wherever it keeps them.
+- Nothing beyond these: a cold review reads only what is staged for it, so the index was checked
+  and nothing in it applies.
+
+## Scope
+Your working copy is the repository at `{{HEAD}}`, the commit under review. Read any file in it to
+judge reuse and fit. Do not build, run tests or start a server - the implementing helper runs those
+- and change nothing.
+
+## The checklist
+Work every line against the change, in this order.
+1. **It does what was asked and nothing it was not.** Every requirement in the request is met by the
+   diff, and every change in the diff traces back to the request.
+2. **Reuse.** Where the change adds a service, component, helper or utility, look for one the
+   repository already has that does the job, and name it.
+3. **The project's own rules and contributor guidance** - the standing files and the repository's
+   guidance above.
+4. **The coding standards the project states** - naming, structure, error handling, tests - and not
+   your own taste where it states none.
+5. **Simplicity.** The least complex change that does the job: no layer, option, abstraction or
+   generality nothing asked for.
+6. **A browser check where something renders and the request has browser checks** - the line under
+   this list says whether this review has one.
+7. **Re-check every blocking finding independently before you raise it.** Read the code again from
+   the other side - the caller, the test, the request line it answers - and drop a finding you
+   cannot confirm rather than raising it as a maybe.
+
+{{BROWSER}}
+
+## Findings file
+Write `{{REPORT}}`, and nothing else. Its first line is `verdict: clear` when you raise nothing, or
+`verdict: findings` when you raise anything. Then one entry per finding:
+
+    ### F-1 <one line>
+    - Where: <file and line>
+    - What: <what is wrong>
+    - Why it matters: <the consequence>
+    - Blocks: yes | no
+
+After the findings, say in one line for each checklist item what you checked, so a clear verdict
+cannot be mistaken for a review that never happened.
+
+## What you deliver
+- Review, and write the findings file. Nothing else is delivered: do not commit, do not push, do not
+  open a pull request, do not comment anywhere, and do not create or update a work item.
+- Leave the working copy exactly as you found it.
+- Never call `AskUserQuestion`, and never open any interactive prompt, menu or confirmation of any
+  kind. You are a background agent with nobody attached: there is no one to answer.
+- Where something is unclear, state your assumption in the findings file and carry on.
+- Never mention Claude, AI, or an assistant in any file.
+- If you cannot read the request or the diff, write `verdict: findings` with one blocking finding
+  saying so, and stop.
+```
 
 **A `fief` session's warm worker is dispatched with `-InCheckout -Branch` and recorded with
 `-Session`**, and every later fix reaches it as a prompt rather than a dispatch - `fief` owns that
@@ -1921,6 +2080,11 @@ brief pastes a decision somebody made instead of a blank section. This is the on
 makes the list grow from evidence instead of from invention, and a criterion learned at a gate
 round and left sitting in a report is one somebody pays for again a dispatch later.
 <!-- rule:muster/criteria-growth -->
+
+**A cold review finding is learned from too, and offered rather than written.** When a finding of
+the same kind is raised by cold reviews on two separate tasks for one project, it is a candidate
+criterion for `data\done-<project>.md`: offer it to the King with both findings quoted, in the form
+that file takes, and write it only on his yes. One task's finding stays in that task's report.
 
 **A round tally in a report is a finding, not a completion notice.** Where the worker reports three
 rounds of findings in one component or three failed attempts at one bug, escalate it with the tally

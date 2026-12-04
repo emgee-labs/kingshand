@@ -11581,3 +11581,113 @@ Describe 'every brief sizes its checks to its change, decided from the diff' {
                      'every tier runs everything.')
     }
 }
+
+Describe 'a change is reviewed cold before it leaves the machine' {
+    # Pieces kept coming back from human reviewers that neither the helper's own review nor the gate
+    # raised. The rule is muster's, the brief template carries the helper's side into every brief
+    # that commits a change, the reviewer's brief and its checklist are one block in Step 4, and the
+    # mechanics are tested through bin\ColdReview.psm1 and bin\Wait-ColdReview.ps1 in
+    # ColdReview.Tests.ps1.
+    BeforeAll {
+        $script:CrStep2 = Get-MusterRegion -FromHeading 'Step 2 - Write a brief per unit of work' `
+                                           -ToHeading 'Step 3'
+        $script:CrStep4 = Get-MusterRegion -FromHeading 'Step 4 - Dispatch' -ToHeading 'Step 5'
+        $script:CrStep6 = Get-MusterRegion -FromHeading 'Step 6 - Completion' -ToHeading 'Step 7'
+    }
+
+    It 'muster states the rule in Step 2' {
+        foreach ($phrase in @(
+            '**`Cold review` is a fixed section of every brief whose Done-means block commits a change**',
+            'and never of a `review-only` brief or a read-only investigation.',
+            '**A second helper reviews the change cold before it leaves this machine: from what was asked and the diff alone, never from the implementing helper''s report, notes or reasoning**',
+            'Cold is enforced by what is staged rather than asked for:',
+            'the implementing helper''s directory is never copied from or granted.',
+            'The reviewer works the checklist in its brief template under Step 4''s cold review, which is the one place it is written.',
+            '**Trivial changes skip it, and the skip is decided off the diff, never by a helper**',
+            'a `style` or `logic` change under the project''s `ReviewSkipLines` - a key of `data\checks-<project>.psd1`, 20 changed lines where the file names none - skips',
+            '`shared`, unreadable or uncountable is reviewed.',
+            '**The review runs in parallel and ends in a hard wait**',
+            'it waits through `bin\Wait-ColdReview.ps1`, which ends only on the result, the recorded skip, or its time limit.',
+            'It then fixes each blocking finding or says in `report.md` why not.',
+            '**The reviewer never starts a dev server**: its brief names the one already running for that repository to reuse, and with none it does no browser check and says so.',
+            'The same review runs on a teammate''s pull request and delivers only its findings.'
+        )) {
+            Assert-Phrase -Text $script:CrStep2 -Where 'muster Step 2' -Phrase $phrase
+        }
+    }
+
+    It 'the brief template carries the helper''s side, after Sizing your checks and before Browser checks' {
+        foreach ($phrase in @(
+            '## Cold review <- delete this whole section on a review-only brief or a read-only investigation',
+            'nothing leaves this machine before its result is in.',
+            'Once your change is committed, run the request line under `## Cold review` in the dispatch file beside this brief',
+            'Before you run the review gate, push, open a pull request or stop on the branch, run the wait line as one background command',
+            'fix each finding marked `Blocks: yes` or say in `report.md` why not, and carry on without asking for a second review;',
+            'Anything else - `timed-out`, `unreadable`, `not-armed` - is not a result: do not run the gate, push or open a pull request;'
+        )) {
+            Assert-Phrase -Text $script:CrStep2 -Where 'the muster brief template' -Phrase $phrase
+        }
+        $at = $script:CrStep2.IndexOf('## Cold review <- delete')
+        $at | Should -BeGreaterThan $script:CrStep2.IndexOf('## Sizing your checks Your checks')
+        $at | Should -BeLessThan $script:CrStep2.IndexOf('## Browser checks <- delete')
+    }
+
+    It 'muster Step 4 owns the doing: the watch, the one call, the hand-back and the teammate form' {
+        foreach ($phrase in @(
+            '**For a brief carrying `## Cold review`, arm `& $env:KINGSHAND_HOME\bin\Watch.ps1 review <id>` beside its first watch.**',
+            '$c = Start-ColdReview -Worker "<id>" -RepoPath "<repo>" -Base "<the base recorded for <id>>"',
+            'Complete-ColdReview -Worker "<id>" -Project "<project>"',
+            '**Never write the helper''s result yourself**',
+            '**The same review runs on a teammate''s pull request**, and it delivers only its findings.',
+            'It never skips - the King asked for it by name.',
+            'Nothing is pushed, posted or commented: putting any of it on the pull request is a separate action hard rule 2 gates.',
+            '**The reviewer''s brief is composed from the block below and nothing else, and the checklist in it is written here and nowhere else.**',
+            'A brief carrying `## Cold review` adds its `review` watch beside that one'
+        )) {
+            Assert-Phrase -Text $script:CrStep4 -Where 'muster Step 4' -Phrase $phrase
+        }
+    }
+
+    It 'the checklist is written once, in the reviewer''s brief block' {
+        foreach ($phrase in @(
+            '1. **It does what was asked and nothing it was not.**',
+            '2. **Reuse.** Where the change adds a service, component, helper or utility, look for one the repository already has that does the job, and name it.',
+            '3. **The project''s own rules and contributor guidance**',
+            '4. **The coding standards the project states**',
+            '5. **Simplicity.** The least complex change that does the job',
+            '6. **A browser check where something renders and the request has browser checks**',
+            '7. **Re-check every blocking finding independently before you raise it.**',
+            'Its first line is `verdict: clear` when you raise nothing, or `verdict: findings` when you raise anything.',
+            '- Where: <file and line> - What: <what is wrong> - Why it matters: <the consequence> - Blocks: yes | no',
+            'Do not build, run tests or start a server'
+        )) {
+            Assert-Phrase -Text $script:CrStep4 -Where 'the reviewer''s brief in muster Step 4' -Phrase $phrase
+        }
+        $muster = Get-DocText $script:MusterMd
+        ([regex]::Matches($muster, [regex]::Escape('**Re-check every blocking finding independently'))).Count |
+            Should -Be 1 -Because 'the checklist is written in one place'
+    }
+
+    It 'muster''s close-out offers a twice-raised finding as a criterion' {
+        foreach ($phrase in @(
+            '**A cold review finding is learned from too, and offered rather than written.**',
+            'When a finding of the same kind is raised by cold reviews on two separate tasks for one project, it is a candidate criterion for `data\done-<project>.md`:',
+            'offer it to the King with both findings quoted',
+            'and write it only on his yes.'
+        )) {
+            Assert-Phrase -Text $script:CrStep6 -Where 'muster Step 6' -Phrase $phrase
+        }
+    }
+
+    It 'CLAUDE.md lists the two scripts, the files, and the fifth watch' {
+        $tooling = Get-HandSection 'Tooling'
+        Assert-Phrase -Text $tooling -Where 'the CLAUDE.md tooling table' `
+            -Phrase '| `bin\ColdReview.psm1` | the Hand''s side of the cold review:'
+        Assert-Phrase -Text $tooling -Where 'the CLAUDE.md tooling table' `
+            -Phrase '| `bin\Wait-ColdReview.ps1` | a helper''s side of the cold review:'
+        Assert-Phrase -Text $tooling -Where 'the CLAUDE.md tooling table' `
+            -Phrase 'the Hand''s five watches as short verbs'
+        Assert-Phrase -Text (Get-HandSection 'What you own') -Where 'the CLAUDE.md What you own list' `
+            -Phrase '- `data\<id>\review-request.md` and `data\<id>\review-result.md` - a helper''s request for its cold review and the result handed back'
+    }
+}
