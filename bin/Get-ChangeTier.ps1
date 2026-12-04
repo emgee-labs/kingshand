@@ -20,7 +20,8 @@
 
     shared   a file matching a shared pattern - shared code, a library, a package manifest or
              lockfile, build or environment configuration, a database schema or migration - or code
-             spread across more than one area.
+             spread across more than one area, or code at the repository root, which no area
+             covers.
     logic    code, all of it in one area. Code is any file that matches neither pattern list.
     style    every file matches a style pattern - stylesheets, templates, static markup, images,
              fonts, copy.
@@ -35,7 +36,8 @@
 
   AN AREA is where a code file belongs. By default it is the file's directory cut to its first
   -AreaDepth segments (3 unless the checks file says otherwise): `src/app/billing/invoice.ts` and
-  `src/app/billing/models/total.ts` are both `src/app/billing`, and a file at the root is `(root)`.
+  `src/app/billing/models/total.ts` are both `src/app/billing`, and a file at the root is `(root)`,
+  which names no directory a check could be narrowed to, so code there is shared.
   A checks file may name its areas instead: a file matching one of an area's patterns belongs to
   that area, areas tried in name order, and a file matching none falls back to the depth rule.
 
@@ -450,7 +452,7 @@ try {
     $areas = @($code | ForEach-Object { $_.area } | Sort-Object -Unique)
     # The highest tier any one file reaches, and then code spread across areas lifts it to shared.
     $tier  = ($files | Sort-Object { $tierRank[$_.tier] } -Descending | Select-Object -First 1).tier
-    $spread = $areas.Count -gt 1
+    $spread = $areas.Count -gt 1 -or $areas -contains '(root)'
     if ($spread) { $tier = 'shared' }
 
     $decided = [System.Collections.Generic.List[string]]::new()
@@ -467,7 +469,8 @@ try {
             if ($sharedFiles.Count -gt 0) {
                 $parts += "$($sharedFiles.Count) file(s) in shared code, a manifest, configuration or schema"
             }
-            if ($spread) { $parts += "code spread across $($areas.Count) areas ($($areas -join ', '))" }
+            if ($areas -contains '(root)') { $parts += 'code at the repository root, which no one area covers' }
+            elseif ($spread) { $parts += "code spread across $($areas.Count) areas ($($areas -join ', '))" }
             $parts -join ' and '
         }
     }

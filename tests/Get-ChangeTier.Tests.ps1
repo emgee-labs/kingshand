@@ -267,6 +267,16 @@ Describe 'Get-ChangeTier - the project''s checks file' {
         @($r.run) | Should -Be @('npm run typecheck', 'npm test -- src/app/billing')
     }
 
+    It 'reads code at the repository root as shared, never filling (root) into a logic check' {
+        $repo = New-TierRepo
+        Set-RepoFile -Repo $repo -Path 'server.js'
+        $r = (Invoke-Tier -Repo $repo -ChecksPath (New-ChecksFile $script:ChecksLines)).result
+        $r.tier | Should -Be 'shared'
+        @($r.decidedBy) | Should -Be @('server.js')
+        @($r.run) | Should -Be @('npm run typecheck', 'npm run build', 'npm test')
+        $r.line | Should -BeLike '*repository root*'
+    }
+
     It 'runs the full build and tests for a shared change, with the typecheck still first' {
         $repo = New-TierRepo
         Set-RepoFile -Repo $repo -Path 'tsconfig.json'
