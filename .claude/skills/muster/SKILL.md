@@ -404,8 +404,8 @@ worker runs the checks its change warrants rather than every check every time, a
 read off the diff by `bin\Get-ChangeTier.ps1`, never judged by the worker** - left to judge, a
 worker leans towards testing less. It sorts the changed paths into `style` (styling, markup, images
 and copy only), `logic` (code in one area) or `shared` (shared code, a library, a manifest or
-lockfile, build or environment configuration, a schema or migration, or code across more than one
-area), and the highest any file reaches wins. An empty or unreadable diff is reported as that,
+lockfile, build or environment configuration, a schema or migration, code across more than one
+area, or code at the repository root, which no one area covers), and the highest any file reaches wins. An empty or unreadable diff is reported as that,
 never as `style`, and runs everything. What each tier runs is the project's
 `data\checks-<project>.psd1`, which you write, index and keep: **its typecheck runs at every
 tier**, `logic` adds the tests for the area touched, and `shared` names the full build and the full

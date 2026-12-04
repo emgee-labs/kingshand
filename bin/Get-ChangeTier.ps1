@@ -470,7 +470,7 @@ try {
                 $parts += "$($sharedFiles.Count) file(s) in shared code, a manifest, configuration or schema"
             }
             if ($areas -contains '(root)') { $parts += 'code at the repository root, which no one area covers' }
-            elseif ($spread) { $parts += "code spread across $($areas.Count) areas ($($areas -join ', '))" }
+            if ($areas.Count -gt 1) { $parts += "code spread across $($areas.Count) areas ($($areas -join ', '))" }
             $parts -join ' and '
         }
     }
