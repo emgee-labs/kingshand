@@ -434,7 +434,7 @@ request is the ticket text where the work came in as a ticket, and the brief's `
 `Requirements` and `Browser checks` sections otherwise. The reviewer works the checklist in its
 brief template under Step 4's cold review, which is the one place it is written.
 **Trivial changes skip it, and the skip is decided off the diff, never by a helper**: a `style`
-change, or a `logic` change under the project's `ReviewSkipLines` - a key of
+or `logic` change under the project's `ReviewSkipLines` - a key of
 `data\checks-<project>.psd1`, 20 changed lines where the file names none - skips, and the skip is
 recorded with its reason where the helper's wait reads it; `shared`, unreadable or uncountable is
 reviewed. `bin\ColdReview.psm1` owns the default and the decision. **The review runs in parallel

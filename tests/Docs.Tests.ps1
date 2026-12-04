@@ -11604,7 +11604,7 @@ Describe 'a change is reviewed cold before it leaves the machine' {
             'the implementing helper''s directory is never copied from or granted.',
             'The reviewer works the checklist in its brief template under Step 4''s cold review, which is the one place it is written.',
             '**Trivial changes skip it, and the skip is decided off the diff, never by a helper**',
-            'a `style` change, or a `logic` change under the project''s `ReviewSkipLines` - a key of `data\checks-<project>.psd1`, 20 changed lines where the file names none - skips',
+            'a `style` or `logic` change under the project''s `ReviewSkipLines` - a key of `data\checks-<project>.psd1`, 20 changed lines where the file names none - skips',
             '`shared`, unreadable or uncountable is reviewed.',
             '**The review runs in parallel and ends in a hard wait**',
             'it waits through `bin\Wait-ColdReview.ps1`, which ends only on the result, the recorded skip, or its time limit.',

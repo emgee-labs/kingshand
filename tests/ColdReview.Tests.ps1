@@ -130,13 +130,24 @@ AfterAll {
 }
 
 Describe 'The skip decision, read off the committed diff' {
-    It 'skips a style-tier change' {
+    It 'skips a style-tier change under the default threshold of 20 changed lines' {
         $repo = New-ColdRepo
-        Set-RepoFile -Repo $repo -Path 'src/app/billing/invoice.css' -Value @(1..200 | ForEach-Object { "a$_ {}" })
+        Set-RepoFile -Repo $repo -Path 'src/app/billing/invoice.css' -Value @(1..19 | ForEach-Object { "a$_ {}" })
         $head = Save-Commit -Repo $repo
         $d = Get-ColdReviewDecision -RepoPath $repo -Base main -Head $head
-        $d.review | Should -BeFalse
         $d.tier   | Should -Be 'style'
+        $d.lines  | Should -Be 19
+        $d.review | Should -BeFalse
+    }
+
+    It 'reviews a style-tier change at the threshold, though it is all styling' {
+        $repo = New-ColdRepo
+        Set-RepoFile -Repo $repo -Path 'src/app/billing/invoice.css' -Value @(1..20 | ForEach-Object { "a$_ {}" })
+        $head = Save-Commit -Repo $repo
+        $d = Get-ColdReviewDecision -RepoPath $repo -Base main -Head $head
+        $d.tier   | Should -Be 'style'
+        $d.lines  | Should -Be 20
+        $d.review | Should -BeTrue
     }
 
     It 'skips a logic-tier change under the default threshold of 20 changed lines' {
@@ -524,6 +535,9 @@ Describe 'Handing findings back' {
         $data = New-ColdDir
         $wd = New-WorkerDir -Data $data
         $null = Invoke-ColdWait -Repo $repo -Directory $wd -Request
+        Mock -ModuleName ColdReview Get-HerdrLiveness {
+            [pscustomobject]@{ state = 'live'; workers = @([pscustomobject]@{ name = 'T-9' }); read = ''; evidence = '' }
+        }
         $refusing = Join-Path (New-ColdDir) 'Dispatch-Refuses.ps1'
         Set-Content -LiteralPath $refusing -Encoding utf8 -Value @(
             'param([string]$RepoPath, [string]$Name, [string]$BriefPath, [string]$Base, [string]$DataPath, [string[]]$ReadPath = @())',
@@ -538,6 +552,47 @@ Describe 'Handing findings back' {
                  -DispatchScript $stub.script -WarningAction SilentlyContinue
         $c.action | Should -Be 'dispatched'
         Test-Path -LiteralPath $stub.log | Should -BeTrue
+    }
+
+    It 'keeps the stage when dispatch throws after the reviewer started, and never starts a second' {
+        $repo = New-ColdRepo
+        $null = Add-LogicChange -Repo $repo -Lines 40
+        $data = New-ColdDir
+        $wd = New-WorkerDir -Data $data
+        $null = Invoke-ColdWait -Repo $repo -Directory $wd -Request
+        Mock -ModuleName ColdReview Get-HerdrLiveness {
+            [pscustomobject]@{ state = 'live'; workers = @([pscustomobject]@{ name = 'T-1-review' }); read = ''; evidence = '' }
+        }
+        $blocked = Join-Path (New-ColdDir) 'Dispatch-Blocked.ps1'
+        Set-Content -LiteralPath $blocked -Encoding utf8 -Value @(
+            'param([string]$RepoPath, [string]$Name, [string]$BriefPath, [string]$Base, [string]$DataPath, [string[]]$ReadPath = @())',
+            'throw ''the worker is blocked on an interactive prompt''')
+        { Start-ColdReview -Worker 'T-1' -RepoPath $repo -Base main -DataPath $data `
+              -DispatchScript $blocked -WarningAction SilentlyContinue } | Should -Throw '*interactive prompt*'
+        Import-Module (Join-Path $PSScriptRoot '..' 'bin' 'Watch.psm1') -Force
+        Watch-ReviewRequest -Name 'T-1' -DataPath $data | Should -BeLike 'REVIEWER STARTED T-1*'
+
+        Set-Content -LiteralPath (Join-Path $data 'T-1-review' 'report.md') -Value 'verdict: clear' -Encoding utf8
+        (Complete-ColdReview -Worker 'T-1' -DataPath $data -WarningAction SilentlyContinue).verdict |
+            Should -Be 'clear'
+    }
+
+    It 'keeps the stage when it cannot tell whether the reviewer started' {
+        $repo = New-ColdRepo
+        $null = Add-LogicChange -Repo $repo -Lines 40
+        $data = New-ColdDir
+        $wd = New-WorkerDir -Data $data
+        $null = Invoke-ColdWait -Repo $repo -Directory $wd -Request
+        Mock -ModuleName ColdReview Get-HerdrLiveness {
+            [pscustomobject]@{ state = 'unknown'; workers = @(); read = 'agents'; evidence = 'herdr agent list threw' }
+        }
+        $refusing = Join-Path (New-ColdDir) 'Dispatch-Unsure.ps1'
+        Set-Content -LiteralPath $refusing -Encoding utf8 -Value @(
+            'param([string]$RepoPath, [string]$Name, [string]$BriefPath, [string]$Base, [string]$DataPath, [string[]]$ReadPath = @())',
+            'throw ''could not start''')
+        { Start-ColdReview -Worker 'T-1' -RepoPath $repo -Base main -DataPath $data `
+              -DispatchScript $refusing -WarningAction SilentlyContinue } | Should -Throw '*could not start*'
+        Test-Path -LiteralPath (Join-Path $data 'T-1-review' 'read-first' 'request.md') | Should -BeTrue
     }
 
     It 'refuses when the reviewer has written no findings at all' {

@@ -17,7 +17,7 @@ Set-StrictMode -Version Latest
 # worktree at the commit holds what was committed and nothing the helper left uncommitted.
 #
 # THE SKIP IS DECIDED HERE, never by the helper: Get-ChangeTier.ps1 classifies the committed range,
-# and git counts its changed lines. Style skips; logic under the project's ReviewSkipLines skips;
+# and git counts its changed lines. Style or logic under the project's ReviewSkipLines skips;
 # shared, unreadable, or anything git cannot count is reviewed. The skip is recorded as the result,
 # with its reason, so the helper's wait ends on it exactly as it would on a review.
 #
@@ -39,8 +39,9 @@ Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'Paths.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Index.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Projects.psm1')
+Import-Module (Join-Path $PSScriptRoot 'Herdr.psm1')
 
-# Under this many changed lines - added plus removed - a logic-tier change skips the review. A
+# Under this many changed lines - added plus removed - a style- or logic-tier change skips the review. A
 # project's checks file overrides it with ReviewSkipLines. Twenty is a small fix with its test, and
 # well above the few-line fixes that cost more to review separately than to make.
 $script:DefaultSkipLines = 20
@@ -189,17 +190,13 @@ function Get-ColdReviewDecision {
         'empty' {
             return & $say $false 0 "the head commit carries no change against $Base, so there is nothing to review."
         }
-        'style' {
-            return & $say $false $null ("every changed file is styling, markup or copy (style " +
-                                        'tier), which skips the review.')
-        }
         'shared' {
             return & $say $true $null ('the change reaches shared code, configuration or more ' +
                                        'than one area (shared tier), which is always reviewed.')
         }
     }
 
-    # logic: count the lines. -z gives one record per file, `added<TAB>removed<TAB>path`, and a
+    # style or logic: count the lines. -z gives one record per file, `added<TAB>removed<TAB>path`, and a
     # binary file gives '-' for both, which counts as nothing countable and so is reviewed.
     $n = Invoke-ColdGit -Repo $RepoPath -Arguments @('diff', '--numstat', '--no-renames', '-z',
                                                      $t.mergeBase, $Head)
@@ -216,10 +213,10 @@ function Get-ColdReviewDecision {
         $total += [int]$parts[0] + [int]$parts[1]
     }
     if ($total -lt $threshold) {
-        return & $say $false $total ("a logic-tier change of $total changed line(s), under the " +
+        return & $say $false $total ("a $($t.tier)-tier change of $total changed line(s), under the " +
                                      "skip threshold of $threshold, which skips the review.")
     }
-    & $say $true $total "a logic-tier change of $total changed line(s), at or over the skip threshold of $threshold."
+    & $say $true $total "a $($t.tier)-tier change of $total changed line(s), at or over the skip threshold of $threshold."
 }
 
 # The cold request text out of an implementing brief: its Goal, Requirements and Browser checks
@@ -407,13 +404,13 @@ function New-ColdReviewStage {
     }
 
     New-Item -ItemType Directory -Force -Path $readFirst | Out-Null
-    $reqLines = @($script:StageHeading, '', "head: $headSha", "base: $mergeBase", '') + @($request.lines)
-    Set-Content -LiteralPath $reqOut -Value $reqLines -Encoding utf8
     # git writes the diff itself, so no byte of it passes through a decoder here.
     $d = Invoke-ColdGit -Repo $RepoPath -Arguments @('diff', '--no-color', '--no-ext-diff',
                                                      "--output=$diffOut", $mergeBase, $headSha)
     if (-not $d.ok) { throw "git could not write the diff of $mergeBase to $headSha (exit $($d.code))." }
     Set-Content -LiteralPath $briefOut -Value $briefLines -Encoding utf8
+    $reqLines = @($script:StageHeading, '', "head: $headSha", "base: $mergeBase", '') + @($request.lines)
+    Set-Content -LiteralPath $reqOut -Value $reqLines -Encoding utf8
 
     [pscustomobject]@{
         briefPath = $briefOut
@@ -531,7 +528,11 @@ function Start-ColdReview {
     }
     try { $r = & $DispatchScript @dispatchArgs }
     catch {
-        Remove-Item -LiteralPath (Join-Path $reviewDir 'read-first' 'request.md') -Force -ErrorAction SilentlyContinue
+        $live = Get-HerdrLiveness
+        if ($live.state -ne 'unknown' -and
+            -not @($live.workers | Where-Object { $_.PSObject.Properties.Name -contains 'name' -and "$($_.name)" -eq $id })) {
+            Remove-Item -LiteralPath (Join-Path $reviewDir 'read-first' 'request.md') -Force -ErrorAction SilentlyContinue
+        }
         throw
     }
     [pscustomobject]@{
