@@ -41,6 +41,16 @@ reads.
   registration it can also offer to draft the project's standing criteria from the convention files
   the repository already tracks, for you to approve line by line. Nothing is dispatched into a
   project that is not registered, and posture is read rather than inferred.
+- **Checks sized to the change.** A worker's diff is sorted into style, logic or shared from the
+  paths it touches, and the project can say which checks each runs - the typecheck at every one. A
+  two-line style fix no longer waits on the full build; a project that says nothing keeps running
+  everything.
+- **A cold second review before anything leaves the machine.** Once a worker commits, a second
+  worker reviews the change from what was asked and the diff alone - never from the first worker's
+  own account of it - against one fixed checklist, while the first runs its own checks. The first
+  then waits for that result before its review gate, a push or a pull request. A trivial change
+  skips it, decided off the diff rather than by the worker. The same review can be pointed at a
+  teammate's pull request, delivering only its findings.
 - **A durable queue.** Work items, dependencies and held decisions survive a restart, because a
   decision that lives only in the conversation is a decision you will lose.
 - **A session-start digest.** The version you are on, registered projects, live workers, what the
@@ -313,7 +323,10 @@ What still constrains it:
   unattended worker does not stop on Claude Code's folder-trust dialog with nobody there to answer.
   That entry is exactly the worktree kingshand just created - never its parent repository, except
   the checkout a `fief` session's worker runs in, and never
-  the machine. With no `~\.claude.json`, nothing is written and the worker stops at the dialog.
+  the machine. An entry Claude Code already holds for that folder with the dialog not accepted has
+  its flag set and nothing else in it changed. Where trust cannot be recorded - no
+  `~\.claude.json`, or one that cannot be read or written - nothing is written and the worker is
+  not started, with the reason said.
 - Each worker may edit files under its own worktree's `.claude` folder - a skill, an agent - with no
   prompt, so a brief that allows a skill edit does not stop on a menu. That grant never reaches
   `~\.claude` or another repository, and never covers the folder's own `settings.json` or
@@ -343,7 +356,10 @@ dependencies.json       the exact version of each dependency this release was ve
 bin\                    dispatch, worker state, registry, snapshot, digest, herdr, workspace prep,
                         version, self-update, browser verification, the away journal, the usage
                         window, a gate run's state and the wait on it, night's watch's guards,
-                        the dependency pins, the work item link after a pull request
+                        the dependency pins, the work item link after a pull request, the
+                        wait every worker runs on a server it started in the background, the
+                        classifier that sizes a worker's checks to its change, and the cold
+                        second review a change gets before it leaves the machine
 .claude\skills\         twenty-one project-local skills. They load only in this directory
 tests\                  the Pester suite
 tools\herdr\            herdr at its pinned version, SHA-256 verified by the installer - gitignored,

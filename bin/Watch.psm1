@@ -9,7 +9,7 @@ Import-Module (Join-Path $PSScriptRoot 'GateRun.psm1')
 Import-Module (Join-Path $PSScriptRoot 'GateRunWait.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Crew.psm1')
 
-# The Hand's four watches, each ending in ONE LINE that names the outcome and what to do next.
+# The Hand's five watches, each ending in ONE LINE that names the outcome and what to do next.
 #
 # THE FAILURE THIS EXISTS TO PREVENT IS COST, NOT CORRECTNESS. The waits underneath are right -
 # `Wait-HerdrAgentProgress` in Herdr.psm1 and `Wait-GateRunChange` in GateRunWait.psm1 each own
@@ -29,8 +29,8 @@ Import-Module (Join-Path $PSScriptRoot 'Crew.psm1')
 # settled, settled over text it never took, idle on its own background shells until the clock ran
 # out, its watch failing or timing out, a screen the watch could not read, text in its input box; a
 # gate run parked with its findings, passed, failed, unreadable or quiet until the clock ran out; a
-# worker gone idle while the gate it started keeps running; and a report written, not written, or
-# unreadable. A line that cannot be composed is never replaced by a quieter one - an unreadable
+# worker gone idle while the gate it started keeps running; a report written, not written, or
+# unreadable; and a cold review requested, not requested, or its request unreadable. A line that cannot be composed is never replaced by a quieter one - an unreadable
 # input reads as unreadable, never as a state word.
 #
 # Nothing here acts on what it sees. No prompt is answered, no key is sent, no run is driven: a
@@ -661,6 +661,57 @@ function Get-ReportStamp {
     & $say 'present' "$($item.LastWriteTimeUtc.Ticks):$($item.Length)" ''
 }
 
+# One file under data\<id>\, until it is written: there, and its write time or length differing
+# from the first reading this wait took. Nothing reads what it says. A read that fails is tolerated
+# a few times in a row, because the writer holds the file for a moment.
+#
+# .outcome  'written', 'timeout' or 'unreadable'
+# .where    for a timeout, what the last reading found
+# .count    for unreadable, how many reads in a row failed; .error, why the last one did
+function Wait-DataFileWritten {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][int]$TimeoutMinutes)
+
+    $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
+    $base     = $null
+    $last     = $null
+    $unread   = 0
+
+    while ($true) {
+        $r = Get-ReportStamp -Path $Path
+        if ($r.status -eq 'unreadable') {
+            $unread++
+            if ($unread -ge $script:ReportUnreadableTolerance) {
+                return [pscustomobject]@{ outcome = 'unreadable'; where = ''; count = $unread; error = $r.error }
+            }
+        } else {
+            $unread = 0
+            $last   = $r
+            $key    = "$($r.status):$($r.stamp)"
+            if ($null -eq $base) { $base = $key }
+            elseif ($r.status -eq 'present' -and $key -ne $base) {
+                return [pscustomobject]@{ outcome = 'written'; where = ''; count = 0; error = '' }
+            }
+        }
+
+        $left = ($deadline - (Get-Date)).TotalSeconds
+        if ($left -le 0) {
+            $where = if ($null -eq $last) { 'no read of it ever succeeded' }
+                     elseif ($last.status -eq 'absent') { 'it does not exist' }
+                     else { 'it is there, unchanged since the watch started' }
+            return [pscustomobject]@{ outcome = 'timeout'; where = $where; count = 0; error = '' }
+        }
+        Start-Sleep -Seconds ([int][Math]::Max(1, [Math]::Min($script:ReportSampleSeconds,
+                                                              [Math]::Ceiling($left))))
+    }
+}
+
+# Whether an id can name one directory under data\: a separator or `..` would watch some other
+# file and report it as this worker's.
+function Test-WatchDataId {
+    param([string]$Name)
+    -not ($Name -in @('.', '..') -or $Name.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0)
+}
+
 # A worker's report.md, until the worker writes it. One line.
 #
 # "Written" is a closed check and never a reading of the report: the file is there and its write
@@ -678,53 +729,93 @@ function Watch-Report {
         [string]$DataPath = (Join-Path (Get-KingshandHome) 'data')
     )
 
-    # The id becomes one path segment under data\, so it must be one: a separator or `..` would
-    # watch some other file and report it as this worker's.
-    if ($Name -in @('.', '..') -or $Name.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) {
+    if (-not (Test-WatchDataId $Name)) {
         return ("NOT ARMED report $Name - that is not a worker id this watch can turn into a path " +
                 'under data. Next: name the worker by its id.')
     }
 
-    $path     = Join-Path (Join-Path $DataPath $Name) 'report.md'
-    $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
-    $base     = $null
-    $last     = $null
-    $unread   = 0
-
-    while ($true) {
-        $r = Get-ReportStamp -Path $path
-        if ($r.status -eq 'unreadable') {
-            $unread++
-            if ($unread -ge $script:ReportUnreadableTolerance) {
-                return ("UNREADABLE report $Name - $path could not be read $unread times in a row: " +
-                        "$($r.error) Next: check the file and re-arm this watch; do not read it " +
-                        'as unwritten.')
-            }
-        } else {
-            $unread = 0
-            $last   = $r
-            $key    = "$($r.status):$($r.stamp)"
-            if ($null -eq $base) { $base = $key }
-            elseif ($r.status -eq 'present' -and $key -ne $base) {
-                return ("REPORT WRITTEN $Name - $path was written after this watch started. Next: " +
-                        'read it, then muster Step 6; a written report is not proof the worker ' +
-                        'finished.')
-            }
-        }
-
-        $left = ($deadline - (Get-Date)).TotalSeconds
-        if ($left -le 0) {
-            $where = if ($null -eq $last) { 'no read of it ever succeeded' }
-                     elseif ($last.status -eq 'absent') { 'it does not exist' }
-                     else { 'it is there, unchanged since the watch started' }
-            return ("NO REPORT $Name after $TimeoutMinutes minutes - $path was not written in " +
-                    "that time; $where. Next: re-arm this watch, or arm ``Watch.ps1 worker " +
-                    "$Name`` to see what the worker is doing.")
-        }
-        Start-Sleep -Seconds ([int][Math]::Max(1, [Math]::Min($script:ReportSampleSeconds,
-                                                              [Math]::Ceiling($left))))
+    $path = Join-Path (Join-Path $DataPath $Name) 'report.md'
+    $w = Wait-DataFileWritten -Path $path -TimeoutMinutes $TimeoutMinutes
+    if ($w.outcome -eq 'unreadable') {
+        return ("UNREADABLE report $Name - $path could not be read $($w.count) times in a row: " +
+                "$($w.error) Next: check the file and re-arm this watch; do not read it " +
+                'as unwritten.')
     }
+    if ($w.outcome -eq 'written') {
+        return ("REPORT WRITTEN $Name - $path was written after this watch started. Next: " +
+                'read it, then muster Step 6; a written report is not proof the worker ' +
+                'finished.')
+    }
+    ("NO REPORT $Name after $TimeoutMinutes minutes - $path was not written in " +
+     "that time; $($w.where). Next: re-arm this watch, or arm ``Watch.ps1 worker " +
+     "$Name`` to see what the worker is doing.")
+}
+
+# The commit a cold review file names on its `head:` line, where it opens with its own heading;
+# $null where it is absent, unreadable, or anything else.
+function Get-ColdReviewFileHead {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Heading)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    try { $lines = @(Get-Content -LiteralPath $Path -ErrorAction Stop) } catch { return $null }
+    if ($lines.Count -eq 0 -or $lines[0] -cne $Heading) { return $null }
+    foreach ($l in $lines) { if ($l -cmatch '^head: ([0-9a-f]{40})$') { return $Matches[1] } }
+    $null
+}
+
+# A worker's request for a cold review, data\<id>\review-request.md, until the worker records it.
+# One line. A request already there when the watch is armed, with no result yet for the commit it
+# names, is answered at once - it was recorded while nothing was watching, after a restart or
+# between a timeout and its re-arm - and where a reviewer is already staged for that commit, the
+# answer says so rather than asking for another. Otherwise "written" means exactly what it means for a report:
+# there, and changed since the watch started. Only the two files' `head:` lines are read -
+# bin\ColdReview.psm1 reads the commit when the Hand acts on this line, and muster owns what the
+# Hand does [rule:muster/cold-review].
+function Watch-ReviewRequest {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [int]$TimeoutMinutes = $script:DefaultTimeoutMinutes,
+        [string]$DataPath = (Join-Path (Get-KingshandHome) 'data')
+    )
+
+    if (-not (Test-WatchDataId $Name)) {
+        return ("NOT ARMED review $Name - that is not a worker id this watch can turn into a path " +
+                'under data. Next: name the worker by its id.')
+    }
+
+    $dir   = Join-Path $DataPath $Name
+    $path  = Join-Path $dir 'review-request.md'
+    $asked = Get-ColdReviewFileHead -Path $path -Heading '# Cold review requested'
+    if ($asked -and $asked -ne (Get-ColdReviewFileHead -Path (Join-Path $dir 'review-result.md') `
+                                    -Heading '# Cold review result')) {
+        $staged = Get-ColdReviewFileHead -Path (Join-Path $DataPath "$Name-review" 'read-first' 'request.md') `
+                      -Heading '# Cold review request - what was asked'
+        if ($staged -eq $asked) {
+            return ("REVIEWER STARTED $Name - a cold reviewer is already staged as $Name-review for " +
+                    "$($asked.Substring(0, 12)), and no result for it is written. Next: arm " +
+                    "``Watch.ps1 worker $Name-review``, and once its report is written run " +
+                    "Complete-ColdReview -Worker $Name; never start a second reviewer.")
+        }
+        return ("REVIEW REQUESTED $Name - $path already asks for a review of " +
+                "$($asked.Substring(0, 12)) and no result for it is written. Next: " +
+                "Start-ColdReview -Worker $Name from bin\ColdReview.psm1, as muster's cold " +
+                'review says.')
+    }
+    $w = Wait-DataFileWritten -Path $path -TimeoutMinutes $TimeoutMinutes
+    if ($w.outcome -eq 'unreadable') {
+        return ("UNREADABLE review request $Name - $path could not be read $($w.count) times in " +
+                "a row: $($w.error) Next: check the file and re-arm this watch; do not read it " +
+                'as unrequested.')
+    }
+    if ($w.outcome -eq 'written') {
+        return ("REVIEW REQUESTED $Name - $path was written after this watch started. Next: " +
+                "Start-ColdReview -Worker $Name from bin\ColdReview.psm1, as muster's cold " +
+                'review says.')
+    }
+    ("NO REVIEW REQUEST $Name after $TimeoutMinutes minutes - $path was not written in that " +
+     "time; $($w.where). Next: re-arm this watch while the worker is still working; a worker " +
+     'that finished without requesting one is read at muster Step 6 as usual.')
 }
 
 Export-ModuleMember -Function Format-WorkerWake, Format-GateWatch, Watch-Worker, Watch-GateRun,
-                              Watch-Delivery, Resolve-WatchTarget, Watch-Report
+                              Watch-Delivery, Resolve-WatchTarget, Watch-Report, Watch-ReviewRequest

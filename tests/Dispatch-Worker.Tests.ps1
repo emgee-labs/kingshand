@@ -1011,6 +1011,14 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
                 -DataPath $Fixture.DataPath | Out-Null
         }
 
+        # The leaves dispatch staged in read-first\. Every dispatch stages the background-process
+        # wait and the change classifier, so a dispatch that attached nothing else stages those two.
+        function Get-StagedLeaves {
+            param([Parameter(Mandatory)]$Fixture)
+            $dir = Join-Path $Fixture.BriefDir 'read-first'
+            if (-not (Test-Path -LiteralPath $dir)) { return , @() }
+            , @(Get-ChildItem -LiteralPath $dir -File | ForEach-Object Name | Sort-Object)
+        }
         function Get-CallLines {
             param([Parameter(Mandatory)]$Fixture)
             if (-not (Test-Path -LiteralPath $Fixture.CallLog)) { return @() }
@@ -1157,6 +1165,27 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             @($config.projects.PSObject.Properties.Name) | Should -Contain $key
         }
 
+        # A worker started without trust stops on the dialog in a pane nobody is looking at, so a
+        # grant that did not land refuses the dispatch by its reason rather than starting it.
+        It 'refuses to start the worker when there is no config to record trust in' {
+            $f = New-DispatchFixture 'no-config'
+            Remove-Item -LiteralPath (Join-Path $f.Home '.claude.json') -Force
+            { Invoke-Dispatch -Fixture $f -Name 'T-NOCONFIG' } |
+                Should -Throw '*Worker T-NOCONFIG was not started: folder trust*(no-config)*hold no work yet*'
+            @(Get-CallLines $f | Where-Object { $_ -like 'agent start*' }).Count | Should -Be 0
+            Test-Path -LiteralPath (Join-Path $f.Home '.claude.json') | Should -BeFalse
+        }
+
+        It 'refuses to start the worker when the config cannot be read' {
+            $f = New-DispatchFixture 'bad-config'
+            $config = Join-Path $f.Home '.claude.json'
+            [System.IO.File]::WriteAllText($config, 'not json')
+            { Invoke-Dispatch -Fixture $f -Name 'T-BADCONFIG' } |
+                Should -Throw '*Worker T-BADCONFIG was not started: Could not read*as JSON*hold no work yet*'
+            @(Get-CallLines $f | Where-Object { $_ -like 'agent start*' }).Count | Should -Be 0
+            [System.IO.File]::ReadAllText($config) | Should -Be 'not json'
+        }
+
         It 'passes the brief by path and never by value' {
             $prompt = @(Get-CallLines $script:First | Where-Object { $_ -like 'agent prompt*' })
             $prompt.Count | Should -Be 1
@@ -1291,6 +1320,45 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $script:CoResult.settingsRecord | Should -Be (Join-Path $script:Co.BriefDir 'checkout-settings.json')
             (Get-Content -LiteralPath $script:CoResult.settingsRecord -Raw | ConvertFrom-Json).existed |
                 Should -BeFalse
+        }
+
+        # The checkout is a folder the King has opened, so Claude Code usually holds an entry for it
+        # already - and keeps that entry with the flag false when the dialog was dismissed. Read as
+        # trusted, that entry is what stopped a checkout worker on the dialog.
+        It 'sets the checkout''s own entry to trusted when it is there with the flag false' {
+            $f = New-DispatchFixture 'checkout-trust'
+            git -C $f.Repo checkout -q -b 'feature-x'
+            $key = ((Resolve-Path -LiteralPath $f.Repo).Path -replace '\\', '/').TrimEnd('/')
+            $config = Join-Path $f.Home '.claude.json'
+            [System.IO.File]::WriteAllText($config, (
+                '{"projects":{"' + $key + '":{"allowedTools":["Bash"],' +
+                '"hasTrustDialogAccepted":false,"lastSessionId":"s1"}}}'))
+
+            $r = Invoke-CheckoutDispatch -Fixture $f
+            $r.worktree | Should -Be $f.Repo
+
+            $root  = [System.Text.Json.Nodes.JsonNode]::Parse([System.IO.File]::ReadAllText($config))
+            $root['projects'].Count | Should -Be 1
+            $entry = $root['projects'][$key]
+            $entry['hasTrustDialogAccepted'].GetValue[bool]() | Should -BeTrue
+            [string]$entry['lastSessionId'] | Should -Be 's1'
+            $entry['allowedTools'].ToJsonString() | Should -Be '["Bash"]'
+        }
+
+        It 'refuses before touching the checkout when folder trust cannot be written' {
+            $f = New-DispatchFixture 'checkout-notrust'
+            git -C $f.Repo checkout -q -b 'feature-x'
+            $config = Join-Path $f.Home '.claude.json'
+            New-Item -ItemType Directory -Path "$config.kingshand-tmp" | Out-Null
+            $before = [System.IO.File]::ReadAllText($f.BriefPath)
+            $was    = [System.IO.File]::ReadAllText($config)
+
+            { Invoke-CheckoutDispatch -Fixture $f } |
+                Should -Throw '*was not started: Could not write*not recorded*checkout*was not touched*'
+            Test-Path -LiteralPath (Join-Path $f.Repo '.claude') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $f.BriefDir 'checkout-settings.json') | Should -BeFalse
+            @(Get-CallLines $f | Where-Object { $_ -like 'agent start*' }).Count | Should -Be 0
+            [System.IO.File]::ReadAllText($config) | Should -Be $was
         }
 
         It 'indexes the record it wrote, like every durable file under data' {
@@ -1432,8 +1500,243 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $null = Invoke-Dispatch -Fixture $f -Name 'T-1901'
             [System.IO.File]::ReadAllText($f.BriefPath).Contains('## Working in the checkout') |
                 Should -BeFalse
-            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse `
-                -Because 'a worktree dispatch with nothing to attach has nothing to add'
+            (Get-DispatchText $f).Contains('## Working in the checkout') | Should -BeFalse `
+                -Because 'a worktree dispatch has no checkout to warn about'
+        }
+    }
+
+    # Every worker is handed bin\Wait-BackgroundProcess.ps1, because a worker in another
+    # repository reaches nothing of kingshand's but the brief's own directory.
+    Context 'the background-process wait every worker is handed' {
+        BeforeAll {
+            Set-AgentStartState
+            $script:WaitSource = Join-Path $PSScriptRoot '..' 'bin' 'Wait-BackgroundProcess.ps1'
+            $script:Hand       = New-DispatchFixture 'wait-handed'
+            $script:HandResult = Invoke-Dispatch -Fixture $script:Hand -Name 'T-9601'
+            $script:HandCopy   = Join-Path $script:Hand.BriefDir 'read-first' 'Wait-BackgroundProcess.ps1'
+        }
+
+        It 'copies the script beside the brief, byte for byte' {
+            Test-Path -LiteralPath $script:HandCopy -PathType Leaf | Should -BeTrue
+            (Get-FileHash -LiteralPath $script:HandCopy).Hash |
+                Should -Be (Get-FileHash -LiteralPath $script:WaitSource).Hash
+        }
+
+        It 'names the copy in the dispatch file under its own heading' {
+            $lines = @(Get-Content -LiteralPath (Get-DispatchFilePath $script:Hand))
+            $at = [array]::IndexOf($lines, '## Waiting on a background process')
+            $at | Should -BeGreaterThan 0
+            $lines[$at + 1].Contains($script:HandCopy) | Should -BeTrue
+            $lines[$at + 1].Contains('`## Background processes` section owns the rule') | Should -BeTrue
+        }
+
+        # The copy is what the worker runs, from inside the repository it is working on.
+        It 'runs from inside the worker''s own repository and answers ready' {
+            $log = Join-Path $script:Hand.BriefDir 'serve.log'
+            Set-Content -LiteralPath $log -Value @('building', 'compiled successfully') -Encoding utf8
+            Push-Location $script:HandResult.worktree
+            try {
+                $r = & $script:HandCopy -LogPath $log -ReadyPattern 'compiled successfully' 6>$null
+            } finally { Pop-Location }
+            $LASTEXITCODE | Should -Be 0
+            $r.outcome | Should -Be 'ready'
+            $r.reason  | Should -Be 'pattern'
+        }
+
+        # One leaf in read-first\, so a -ReadPath under the same name would overwrite the copy or be
+        # overwritten by it. Refused before anything exists, whichever way round the case runs.
+        It 'refuses a -ReadPath with the same file name, with nothing created' {
+            $f = New-DispatchFixture 'wait-collision'
+            $other = Join-Path $f.DataPath 'Wait-BackgroundProcess.ps1'
+            Set-Content -LiteralPath $other -Value '# somebody else''s script' -Encoding utf8
+            Set-ReadFirstBrief -Fixture $f -Leaf @('Wait-BackgroundProcess.ps1')
+
+            { & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9602' -BriefPath $f.BriefPath `
+                -DataPath $f.DataPath -ReadPath $other } |
+                Should -Throw '*background-process wait*Nothing was created*'
+            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $f.Repo '.claude\worktrees\T-9602') | Should -BeFalse
+            (Get-CallLines $f).Count | Should -Be 0
+        }
+    }
+
+    # Every worker is handed bin\Get-ChangeTier.ps1 and the one command line that runs it, and the
+    # project's checks file where it has one - the classifier reads that file, not the worker.
+    Context 'the change classifier every worker is handed' {
+        BeforeAll {
+            Set-AgentStartState
+            $script:TierSource = Join-Path $PSScriptRoot '..' 'bin' 'Get-ChangeTier.ps1'
+            $script:Plain      = New-DispatchFixture 'tier-plain'
+            $script:PlainRes   = Invoke-Dispatch -Fixture $script:Plain -Name 'T-9701'
+            $script:PlainCopy  = Join-Path $script:Plain.BriefDir 'read-first' 'Get-ChangeTier.ps1'
+
+            # A registered project with a checks file: dispatch attaches it and names its copy in
+            # the classifier's command line.
+            $script:Sized = New-DispatchFixture 'tier-sized'
+            $null = Register-FixtureProject -Fixture $script:Sized
+            $script:ChecksSource = Join-Path $script:Sized.DataPath 'checks-acme-web.psd1'
+            Set-Content -LiteralPath $script:ChecksSource -Encoding utf8 -Value @(
+                '@{',
+                "    Typecheck = 'npm run typecheck'",
+                '    Checks    = @{',
+                '        style  = @()',
+                "        logic  = @('npm test -- {area}')",
+                "        shared = @('npm run build', 'npm test')",
+                '    }',
+                '}'
+            )
+            $script:SizedRes  = Invoke-Dispatch -Fixture $script:Sized -Name 'T-9702'
+            $script:SizedRF   = Join-Path $script:Sized.BriefDir 'read-first'
+        }
+
+        It 'copies the classifier beside the brief, byte for byte' {
+            Test-Path -LiteralPath $script:PlainCopy -PathType Leaf | Should -BeTrue
+            (Get-FileHash -LiteralPath $script:PlainCopy).Hash |
+                Should -Be (Get-FileHash -LiteralPath $script:TierSource).Hash
+        }
+
+        It 'names the copy and the command line, carrying this dispatch''s base, under its own heading' {
+            $lines = @(Get-Content -LiteralPath (Get-DispatchFilePath $script:Plain))
+            $at = [array]::IndexOf($lines, '## Sizing your checks')
+            $at | Should -BeGreaterThan 0
+            $lines[$at + 1].Contains($script:PlainCopy) | Should -BeTrue
+            $lines[$at + 1].Contains('`## Sizing your checks` section owns the rule') | Should -BeTrue
+            $lines[$at + 2] | Should -Be "  ``& '$($script:PlainCopy)' -Base '$($script:PlainRes.base)'``"
+        }
+
+        It 'passes no checks file for a project that has none' {
+            (Get-DispatchText $script:Plain).Contains('-ChecksPath') | Should -BeFalse
+            (Get-StagedLeaves -Fixture $script:Plain) |
+                Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
+        }
+
+        It 'attaches the project''s checks file and names its copy in the command line' {
+            $copy = Join-Path $script:SizedRF 'checks-acme-web.psd1'
+            (Get-FileHash -LiteralPath $copy).Hash |
+                Should -Be (Get-FileHash -LiteralPath $script:ChecksSource).Hash
+            $text = Get-DispatchText $script:Sized
+            $text.Contains("- ``$copy`` - the checks each tier of change runs for acme-web, attached " +
+                           "automatically at dispatch from ``$($script:ChecksSource)``") | Should -BeTrue
+            $tierCopy = Join-Path $script:SizedRF 'Get-ChangeTier.ps1'
+            $text.Contains("``& '$tierCopy' -Base '$($script:SizedRes.base)' -ChecksPath '$copy'``") |
+                Should -BeTrue
+        }
+
+        # The copies are what the worker runs, from inside the repository it is working on, against
+        # the base its dispatch named.
+        It 'classifies a change made in the worktree, through the copies dispatch staged' {
+            $wt = $script:SizedRes.worktree
+            New-Item -ItemType Directory -Force -Path (Join-Path $wt 'src\app\billing') | Out-Null
+            Set-Content -LiteralPath (Join-Path $wt 'src\app\billing\invoice.ts') -Value 'x' -Encoding utf8
+            Push-Location $wt
+            try {
+                $r = & (Join-Path $script:SizedRF 'Get-ChangeTier.ps1') -Base $script:SizedRes.base `
+                        -ChecksPath (Join-Path $script:SizedRF 'checks-acme-web.psd1') 6>$null
+            } finally { Pop-Location }
+            $LASTEXITCODE | Should -Be 0
+            $r.tier | Should -Be 'logic'
+            @($r.run) | Should -Be @('npm run typecheck', 'npm test -- src/app/billing')
+        }
+
+        It 'refuses a -ReadPath with the same file name, with nothing created' {
+            $f = New-DispatchFixture 'tier-collision'
+            $other = Join-Path $f.DataPath 'Get-ChangeTier.ps1'
+            Set-Content -LiteralPath $other -Value '# somebody else''s script' -Encoding utf8
+            Set-ReadFirstBrief -Fixture $f -Leaf @('Get-ChangeTier.ps1')
+
+            { & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9703' -BriefPath $f.BriefPath `
+                -DataPath $f.DataPath -ReadPath $other } |
+                Should -Throw '*change classifier*Nothing was created*'
+            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $f.Repo '.claude\worktrees\T-9703') | Should -BeFalse
+            (Get-CallLines $f).Count | Should -Be 0
+        }
+
+        It 'still names the checks file in the command line when the brief passed it by hand' {
+            Set-AgentStartState
+            $f = New-DispatchFixture 'tier-by-hand'
+            $null = Register-FixtureProject -Fixture $f
+            $src = Join-Path $f.DataPath 'checks-acme-web.psd1'
+            Set-Content -LiteralPath $src -Encoding utf8 -Value @(
+                "@{ Typecheck = 'tsc'; Checks = @{ style = @(); logic = @(); shared = @() } }")
+            Set-ReadFirstBrief -Fixture $f -Body @(
+                "- ``$($f.BriefDir)$($script:Sep)$($script:RF)checks-acme-web.psd1`` - the checks, copied from ``$src``.")
+
+            & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9705' `
+                -BriefPath $f.BriefPath -DataPath $f.DataPath -ReadPath $src | Out-Null
+            $copy = Join-Path $f.BriefDir 'read-first' 'checks-acme-web.psd1'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+            (Get-DispatchText $f).Contains("-ChecksPath '$copy'") | Should -BeTrue
+        }
+
+        # A checks file the King removes stops reaching the worker, and the command line stops
+        # naming it, on the next dispatch of the same brief.
+        It 'retires the checks file''s copy and drops it from the command line once it is gone' {
+            $f = New-DispatchFixture 'tier-retire'
+            $null = Register-FixtureProject -Fixture $f
+            $src = Join-Path $f.DataPath 'checks-acme-web.psd1'
+            Set-Content -LiteralPath $src -Encoding utf8 -Value @(
+                "@{ Typecheck = 'tsc'; Checks = @{ style = @(); logic = @(); shared = @() } }")
+            $null = Invoke-Dispatch -Fixture $f -Name 'T-9704'
+            (Get-DispatchText $f).Contains('-ChecksPath') | Should -BeTrue
+
+            Remove-Item -LiteralPath $src -Force
+            $null = Invoke-Dispatch -Fixture $f -Name 'T-9704'
+            (Get-DispatchText $f).Contains('-ChecksPath') | Should -BeFalse
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
+        }
+    }
+
+    # Every worker is handed bin\Wait-ColdReview.ps1 and its two command lines, both naming the
+    # brief's own directory, where the request is recorded and the result handed back.
+    Context 'the cold-review wait every worker is handed' {
+        BeforeAll {
+            Set-AgentStartState
+            $script:ColdSource = Join-Path $PSScriptRoot '..' 'bin' 'Wait-ColdReview.ps1'
+            $script:Cold       = New-DispatchFixture 'cold-handed'
+            $script:ColdRes    = Invoke-Dispatch -Fixture $script:Cold -Name 'T-9801'
+            $script:ColdCopy   = Join-Path $script:Cold.BriefDir 'read-first' 'Wait-ColdReview.ps1'
+        }
+
+        It 'copies the script beside the brief, byte for byte' {
+            (Get-FileHash -LiteralPath $script:ColdCopy).Hash |
+                Should -Be (Get-FileHash -LiteralPath $script:ColdSource).Hash
+        }
+
+        It 'names the copy and both command lines, carrying the brief''s directory, under its own heading' {
+            $lines = @(Get-Content -LiteralPath (Get-DispatchFilePath $script:Cold))
+            $at = [array]::IndexOf($lines, '## Cold review')
+            $at | Should -BeGreaterThan 0
+            $lines[$at + 1].Contains($script:ColdCopy) | Should -BeTrue
+            $lines[$at + 1].Contains('`## Cold review` section, which owns the rule') | Should -BeTrue
+            $lines[$at + 2] | Should -Be "  ``& '$($script:ColdCopy)' -Request -Directory '$($script:Cold.BriefDir)'``"
+            $lines[$at + 3] | Should -Be "  ``& '$($script:ColdCopy)' -Directory '$($script:Cold.BriefDir)'``"
+        }
+
+        # The copy is what the worker runs, from inside its own worktree, into the brief's directory.
+        It 'records a request from inside the worker''s worktree' {
+            Push-Location $script:ColdRes.worktree
+            try { $r = & $script:ColdCopy -Request -Directory $script:Cold.BriefDir 6>$null }
+            finally { Pop-Location }
+            $LASTEXITCODE | Should -Be 0
+            $r.outcome | Should -Be 'requested'
+            Test-Path -LiteralPath (Join-Path $script:Cold.BriefDir 'review-request.md') | Should -BeTrue
+        }
+
+        It 'refuses a -ReadPath with the same file name, with nothing created' {
+            $f = New-DispatchFixture 'cold-collision'
+            $other = Join-Path $f.DataPath 'Wait-ColdReview.ps1'
+            Set-Content -LiteralPath $other -Value '# somebody else''s script' -Encoding utf8
+            Set-ReadFirstBrief -Fixture $f -Leaf @('Wait-ColdReview.ps1')
+
+            { & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9802' -BriefPath $f.BriefPath `
+                -DataPath $f.DataPath -ReadPath $other } |
+                Should -Throw '*cold-review wait*Nothing was created*'
+            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            (Get-CallLines $f).Count | Should -Be 0
         }
     }
 
@@ -3126,16 +3429,20 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $prompt[0] | Should -BeLike "*$(Get-DispatchFilePath $f)*"
         }
 
-        It 'names no dispatch file in the prompt when it wrote none' {
+        # Every dispatch hands over the background-process wait, so even a project with no standing
+        # file gets a dispatch file - with no Read first lead-in, because nothing standing came.
+        It 'names the dispatch file in the prompt when the project has no standing file' {
             Set-AgentStartState
             $f = New-DispatchFixture 'standing-prompt-plain'
             Register-FixtureProject -Fixture $f | Out-Null
             Set-ReadFirstBrief -Fixture $f -Body @('- Nothing beyond this brief.')
 
             Invoke-Dispatch -Fixture $f -Name 'T-9037' | Out-Null
-            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            $text = Get-DispatchText $f
+            $text | Should -BeLike '*## Waiting on a background process*'
+            $text | Should -Not -BeLike '*attached by dispatch from this project*'
             $prompt = @(Get-CallLines $f | Where-Object { $_ -like 'agent prompt*' })
-            $prompt[0] | Should -Not -BeLike '*.dispatch.md*'
+            $prompt[0] | Should -BeLike "*$(Get-DispatchFilePath $f)*"
         }
 
         # The path is this script's own only when its first line says so. A file somebody else put
@@ -3200,7 +3507,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
         }
 
         # A project with neither file dispatches exactly as it did before either existed.
-        It 'attaches nothing and stages no directory for a project with neither file' {
+        It 'attaches nothing and stages only the two scripts every worker gets for a project with neither file' {
             Set-AgentStartState
             $f = New-DispatchFixture 'standing-neither'
             Register-FixtureProject -Fixture $f | Out-Null
@@ -3208,8 +3515,8 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $before = Get-BriefText -Fixture $f
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9006').id | Should -Be 'T-9006'
-            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
-            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
+            (Get-DispatchText $f) | Should -Not -BeLike '*attached by dispatch from this project*'
             (Get-BriefText -Fixture $f) | Should -Be $before
         }
 
@@ -3222,7 +3529,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             Set-ReadFirstBrief -Fixture $f -Body @('- Nothing beyond this brief.')
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9007').id | Should -Be 'T-9007'
-            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
         }
 
         # The gate's premise is that a -ReadPath is evidence the Hand went through the index for
@@ -3607,8 +3914,12 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             Remove-Item -LiteralPath $rules -Force
             Invoke-Dispatch -Fixture $f -Name 'T-9032' | Out-Null
 
-            # Nothing left to add, so the dispatch file goes with its last line.
-            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            # No standing file left, so the lead-in goes with its last line - and the dispatch file
+            # stays, naming only the background-process wait every dispatch hands over.
+            $gone = Get-DispatchText -Fixture $f
+            $gone | Should -Not -BeLike '*attached by dispatch from this project*'
+            $gone.Contains("$($script:RF)rules-$name.md") | Should -BeFalse
+            $gone | Should -BeLike '*## Waiting on a background process*'
             Test-Path -LiteralPath (Join-Path $f.BriefDir "read-first\rules-$name.md") | Should -BeFalse
             # The Hand's own line is left exactly as it was.
             (Get-BriefText -Fixture $f) | Should -Be $brief
@@ -3822,7 +4133,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $r = & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9017' `
                 -BriefPath $f.BriefPath -DataPath $f.DataPath -WarningAction SilentlyContinue
             $r.id | Should -Be 'T-9017'
-            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
         }
 
         It 'refuses to register a project name that could not be composed into a file name' {
@@ -3965,7 +4276,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $before = Get-BriefText -Fixture $f
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9103').id | Should -Be 'T-9103'
-            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
             (Get-BriefText -Fixture $f) | Should -Be $before
         }
 
@@ -3980,7 +4291,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $before = Get-BriefText -Fixture $f
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9104').id | Should -Be 'T-9104'
-            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
             (Get-BriefText -Fixture $f) | Should -Be $before
         }
 
@@ -4166,8 +4477,9 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             Remove-FixtureFamily -Fixture $f -Project $name
             Invoke-Dispatch -Fixture $f -Name 'T-9115' | Out-Null
 
-            # Nothing left to attach, so the dispatch file goes and the brief is as the Hand wrote it.
-            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            # Nothing standing left to attach, so the family's line goes, and the brief is as the Hand
+            # wrote it.
+            (Get-DispatchText -Fixture $f).Contains("$($script:RF)family-acme.md") | Should -BeFalse
             Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first\family-acme.md') | Should -BeFalse
             (Get-BriefText -Fixture $f) | Should -BeLike '*Nothing beyond this brief - the index was checked*'
 

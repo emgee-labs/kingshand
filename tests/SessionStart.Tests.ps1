@@ -129,9 +129,16 @@ BeforeAll {
     # -QueueToon puts a stand-in tasks-axi first on PATH that answers with exactly those lines, so a
     # case can drive the queue - held decisions, an answer that will not decode - without a backlog.
     # Without it the real tasks-axi reads the fixture's own empty root.
+    #
+    # -OwnProcess runs the script in a child pwsh rather than in this one. A case that runs a copy of
+    # the installation from another root needs it: the script imports its modules with -Force, so
+    # in-process it loads every module a second time from the copy's bin\, and the session keeps
+    # both. Every later file that mocks one of those modules then fails on "Multiple script or
+    # manifest modules named ...". The child inherits the environment, PATH shim included, and the
+    # digest comes back through Clixml so its text is exactly what the script returned.
     function Get-Digest {
         param([Parameter(Mandatory)]$Fixture, [switch]$Json, [switch]$ResolveLavishStatePath,
-              [string[]]$QueueToon)
+              [string[]]$QueueToon, [switch]$OwnProcess)
         $lavish = @{}
         if (-not $ResolveLavishStatePath) { $lavish['LavishStatePath'] = $Fixture.LavishState }
         $savedPath = $env:PATH
@@ -145,20 +152,40 @@ BeforeAll {
                 -Cmd @("type `"$queue`"") -Sh @("cat '$($queue.Replace("'", "'\''"))'")
             $env:PATH = $shim + [IO.Path]::PathSeparator + $env:PATH
         }
+        $digestArgs = @{
+            DataPath         = $Fixture.Data
+            StatePath        = $Fixture.State
+            RegistryPath     = $Fixture.Registry
+            BudgetPath       = $Fixture.Budget
+            InstructionsPath = $Fixture.Instructions
+            VersionPath      = $Fixture.Version
+            PrereqScript     = $Fixture.Prereq
+            QueueRoot        = $Fixture.Root
+            MaintainerPath   = $Fixture.Maintainer
+            ReleaseRepoPath  = $Fixture.ReleaseRepo
+            Json             = [bool]$Json
+        } + $lavish
         try {
-        & $script:DigestScript `
-            -DataPath         $Fixture.Data `
-            -StatePath        $Fixture.State `
-            -RegistryPath     $Fixture.Registry `
-            -BudgetPath       $Fixture.Budget `
-            -InstructionsPath $Fixture.Instructions `
-            -VersionPath      $Fixture.Version `
-            -PrereqScript     $Fixture.Prereq `
-            -QueueRoot        $Fixture.Root `
-            -MaintainerPath   $Fixture.Maintainer `
-            -ReleaseRepoPath  $Fixture.ReleaseRepo `
-            @lavish `
-            -Json:$Json
+            if (-not $OwnProcess) { return (& $script:DigestScript @digestArgs) }
+
+            $own = Join-Path $TestDrive ('own-process-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Force -Path $own | Out-Null
+            $argsFile = Join-Path $own 'args.xml'
+            $outFile  = Join-Path $own 'out.xml'
+            $runner   = Join-Path $own 'run.ps1'
+            $digestArgs | Export-Clixml -LiteralPath $argsFile
+            Set-Content -LiteralPath $runner -Encoding utf8 -Value @(
+                'param([string]$Script, [string]$ArgsFile, [string]$OutFile)'
+                '$a = Import-Clixml -LiteralPath $ArgsFile'
+                '$r = & $Script @a'
+                'Export-Clixml -LiteralPath $OutFile -InputObject $r'
+            )
+            $null = & ([Environment]::ProcessPath) -NoProfile -NonInteractive -File $runner `
+                -Script $script:DigestScript -ArgsFile $argsFile -OutFile $outFile 2>&1
+            if (-not (Test-Path -LiteralPath $outFile)) {
+                throw "the digest run in its own process wrote no result (exit $LASTEXITCODE)"
+            }
+            Import-Clixml -LiteralPath $outFile
         } finally { $env:PATH = $savedPath }
     }
 
@@ -175,6 +202,13 @@ BeforeAll {
         }
         Add-Content -Path $Fixture.Registry -Encoding utf8 -Value @('', $Line, "      path: $Path")
     }
+}
+
+# The digest script imports its modules with -Force in this process, and one case runs a copied
+# installation. Neither may leave a second copy of a bin\ module behind for the files after this one.
+AfterAll {
+    Import-Module (Join-Path $PSScriptRoot 'ModuleIsolation.psm1') -Force
+    Assert-NoStrayModuleCopy -BinPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'bin')
 }
 
 # regency's rule used to be "record it, never answer it". This change deliberately overrides it: a
@@ -395,6 +429,17 @@ Describe 'two cross-wired installations are named rather than left to confuse' {
         $text = Get-Digest (New-Fixture 'cross-wired-paths')
         $text.Contains($other) | Should -BeTrue
         $text.Contains('Run install.ps1 -Force here to claim it') | Should -BeTrue
+    }
+
+    It 'names the variable''s root once, on the HOME line, when that is where it reads from' {
+        $f = New-Fixture 'cross-wired-home'
+        $env:KINGSHAND_HOME = $f.Root
+        $lines = @((Get-Digest $f) -split "`r?`n")
+        $lines | Should -Contain '  but KINGSHAND_HOME points at HOME, so everything below is read from there.'
+        $here = Split-Path (Split-Path $script:DigestScript -Parent) -Parent
+        $lines | Should -Contain "  This copy lives at $here" -Because 'the one path the HOME line does not show'
+        @($lines | Where-Object { $_.Contains($f.Root) -and -not $_.StartsWith('UPDATE_CHECK:') }).Count |
+            Should -Be 1 -Because 'only the HOME line names the root'
     }
 
     It 'stays silent when the variable agrees with this copy' {
@@ -904,7 +949,7 @@ Describe 'the index reaches the session as a location and two counts, never as c
         $f = New-Fixture 'index-present'
         Add-IndexedFile -Fixture $f -Relative 'data\brand.md' -Summary 'settled brand: logo, favicon, tagline' -Project 'emgeelabs-site'
         $text = Get-Digest $f
-        $text.Contains("INDEX  ($($f.Data)\index.md, and index\<project>.md per project)") |
+        $text.Contains("INDEX  ($(Join-Path 'data' 'index.md'), and index\<project>.md per project)") |
             Should -BeTrue -Because 'a session that cannot find the index cannot read it'
         $text.Contains('1 file listed across 1 index - read the one for a project before writing a brief against it.') |
             Should -BeTrue
@@ -1634,7 +1679,76 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
     It 'names a memory file that does not fit, with its path, and tells the reader to read it' {
         $line = @($script:RealText -split "`r?`n" | Where-Object { $_ -like '----- NOT PRINTED king.md*' })[0]
         $line | Should -Not -BeNullOrEmpty
-        $line | Should -BeLike "*$(Join-Path $script:Real.Data 'king.md')*Read it in full*"
+        $line.Contains("($(Join-Path 'data' 'king.md'))") | Should -BeTrue -Because 'relative to the HOME line'
+        $line | Should -BeLike '*Read it in full*'
+    }
+
+    # The installation root is said once and every path under it relative to it, so the digest grows
+    # by one copy of the root rather than one per path it names. Measured before the change: 10,189
+    # characters from a long checkout, and 10,983 here from a 204-character root.
+    It 'stays under the limit from a long installation root, naming the root once' {
+        $deep = ('a-deliberately-long-folder-name-for-the-root', 'and-another-one-nested-under-it',
+                 'and-a-third-to-take-it-well-past-the-mark') -join [IO.Path]::DirectorySeparatorChar
+        $f = New-RealisticFixture (Join-Path $deep 'realistic-long')
+        $f.Root.Length | Should -BeGreaterOrEqual 120 -Because 'the case is about a long root'
+        # Run as an installation at that root is: its own copy of the script, and KINGSHAND_HOME
+        # pointing at it the way install.ps1 leaves it, so the runnable commands are built from the
+        # long root too rather than from the checkout running the suite. In its own process, because
+        # in this one the copy's modules would stay loaded beside the suite's own.
+        Copy-Item -Recurse -LiteralPath (Split-Path $script:DigestScript -Parent) -Destination $f.Root
+        $savedHome = $env:KINGSHAND_HOME
+        $savedScript = $script:DigestScript
+        try {
+            $env:KINGSHAND_HOME = $f.Root
+            $script:DigestScript = Join-Path $f.Root 'bin' 'Get-SessionStart.ps1'
+            $text = Get-Digest $f -QueueToon (New-RealisticQueue) -OwnProcess
+        } finally {
+            $script:DigestScript = $savedScript
+            if ($null -eq $savedHome) { Remove-Item Env:\KINGSHAND_HOME -ErrorAction SilentlyContinue }
+            else                      { $env:KINGSHAND_HOME = $savedHome }
+        }
+
+        $text.Contains('HOME MISMATCH') | Should -BeFalse -Because 'the copy is the installation'
+        $text.Length | Should -BeLessOrEqual $script:Limit -Because (
+            "a long root must not carry the digest over $($script:Limit); this was $($text.Length)")
+        $named = @($text -split "`r?`n" | Where-Object { $_.Contains($f.Root) })
+        # UPDATE_CHECK carries the release check's own failure message, which names the checkout and
+        # is cut to 200 characters, so it is bounded whatever the root - and the fixture is not a git
+        # repository, so that line is always there. Every other mention would be a second copy.
+        $others = @($named | Where-Object { -not $_.StartsWith('UPDATE_CHECK:') })
+        $others.Count | Should -Be 1 -Because "only the HOME line names the root, not: $($others -join ' | ')"
+        $others[0] | Should -Be "HOME: $($f.Root) - a path below that is not written in full is relative to it."
+        $text.Contains("----- BEGIN instructions.md (instructions.md) -----") | Should -BeTrue
+        $text.Contains("QUEUE  (tasks-axi ready --include-held, from HOME)") | Should -BeTrue
+    }
+
+    It 'prints a path outside the root whole' {
+        $f = New-Fixture 'outside-root'
+        $text = & $script:DigestScript -DataPath $f.Data -StatePath $f.State -RegistryPath $f.Registry `
+            -BudgetPath $f.Budget -InstructionsPath (Join-Path $TestDrive 'elsewhere' 'instructions.md') `
+            -VersionPath $f.Version -PrereqScript $f.Prereq -QueueRoot $f.Root `
+            -MaintainerPath $f.Maintainer -ReleaseRepoPath $f.ReleaseRepo -LavishStatePath $f.LavishState
+        $text = $text -join "`n"
+        $text.Contains("----- BEGIN instructions.md ($(Join-Path $TestDrive 'elsewhere' 'instructions.md')) -----") |
+            Should -BeTrue
+    }
+
+    # A data directory given as a bare relative name has no parent to read a root from. Said as
+    # unreadable, with every path whole, rather than relative to a root nobody named.
+    It 'says the root is unreadable, and prints every path whole, when the data directory names none' {
+        $f = New-Fixture 'no-root'
+        Push-Location -LiteralPath $f.Root
+        try {
+            $text = & $script:DigestScript -DataPath 'data' -StatePath $f.State -RegistryPath $f.Registry `
+                -BudgetPath $f.Budget -InstructionsPath $f.Instructions -VersionPath $f.Version `
+                -PrereqScript $f.Prereq -QueueRoot $f.Root -MaintainerPath $f.Maintainer `
+                -ReleaseRepoPath $f.ReleaseRepo -LavishStatePath $f.LavishState
+        } finally { Pop-Location }
+        $text = $text -join "`n"
+        $text.Contains("HOME: unreadable from the data directory 'data' - every path below is written in full.") |
+            Should -BeTrue
+        $text.Contains("----- BEGIN instructions.md ($($f.Instructions)) -----") | Should -BeTrue
+        $text.Contains("from $($f.Root))") | Should -BeTrue
     }
 
     It 'names every hold on a decision of the King''s, by id, and counts the rest' {
@@ -1750,6 +1864,50 @@ Describe 'the digest says when the weekly dependency check is due' {
             $null = tasks-axi done dep-check-2026-w01 2>&1
         } finally { Pop-Location }
         (Get-Digest $f).Contains('DEPENDENCY_CHECK_DUE') | Should -BeTrue
+    }
+
+    # An item postponed to a date and left open after that date once silenced this line for 16 days.
+    It 'asks again when a filed item''s postponement has lapsed and it is still open' -Skip:(-not (Get-Command tasks-axi -ErrorAction SilentlyContinue)) {
+        $f = New-Fixture 'dep-filed-lapsed' -Maintainer
+        Set-CheckAge $f 12
+        Push-Location $f.Root
+        try {
+            $null = tasks-axi add dep-check-2026-w01 'Weekly dependency check' --kind dependency-check 2>&1
+            $null = tasks-axi hold dep-check-2026-w01 --reason 'next week' --until 2020-01-01 --kind future 2>&1
+        } finally { Pop-Location }
+        $text = Get-Digest $f
+        $text | Should -Match 'DEPENDENCY_CHECK_DUE: the weekly dependency check last ran 12 days ago'
+        $text.Contains('Whether it is already filed could not be read') | Should -BeFalse
+    }
+
+    It 'stays quiet while a filed item is still <name>' -Skip:(-not (Get-Command tasks-axi -ErrorAction SilentlyContinue)) -ForEach @(
+        @{ name = 'postponed to a later date'; hold = @('--until', '2099-01-01', '--kind', 'future') }
+        @{ name = 'held with no date';         hold = @('--kind', 'captain') }
+    ) {
+        $f = New-Fixture "dep-filed-held-$($hold[-1])" -Maintainer
+        Set-CheckAge $f 12
+        Push-Location $f.Root
+        try {
+            $null = tasks-axi add dep-check-2026-w01 'Weekly dependency check' --kind dependency-check 2>&1
+            $null = tasks-axi hold dep-check-2026-w01 --reason 'waiting' @hold 2>&1
+        } finally { Pop-Location }
+        (Get-Digest $f).Contains('DEPENDENCY_CHECK_DUE') |
+            Should -BeFalse -Because 'an item still waiting means the King has already answered'
+    }
+
+    It 'asks, and says why, when the backlog does not say <name>' -ForEach @(
+        @{ name = 'whether an open item is held'
+           toon = @('count: 1', 'tasks[1]{id,state}:', '  dep-check-2026-w01,queued')
+           why  = 'its answer did not say whether each open item is held.' }
+        @{ name = 'which items it counted'
+           toon = @('count: 2', 'tasks[1]{id,state,held,hold_until}:', '  dep-check-2026-w01,queued,no,"-"')
+           why  = 'its answer counted 2 open items but did not list them.' }
+    ) {
+        $f = New-Fixture "dep-filed-unread-$($toon[0].Split(' ')[1])" -Maintainer
+        Set-CheckAge $f 12
+        $text = Get-Digest $f -QueueToon $toon
+        $text | Should -Match 'DEPENDENCY_CHECK_DUE: the weekly dependency check last ran 12 days ago'
+        $text.Contains("Whether it is already filed could not be read - $why") | Should -BeTrue
     }
 
     It 'asks, and says so, when whether it is filed could not be read' -Skip:(-not (Get-Command tasks-axi -ErrorAction SilentlyContinue)) {

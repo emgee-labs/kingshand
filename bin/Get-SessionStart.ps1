@@ -22,7 +22,8 @@
   on the King, and counts for the rest; and each memory file whole only where Memory.psm1 says the
   room is left, named in one line where it is not. A digest that is over anyway says so on its first
   line. The index section is where the index is and how far it has drifted, never what any indexed
-  file says.
+  file says. The installation root is said once, on the HOME line, and every path under it relative
+  to it, so a longer checkout path costs one copy of itself rather than one per path printed.
 
   The RE-ARM section is the one that is about what ISN'T there. A background job belongs to the
   session that armed it, so a restart takes the usage pulse and every review-surface poll with it
@@ -164,6 +165,29 @@ $script:InlineLimit = 10000
 function Add-Line {
     param([string]$Text = '')
     $script:Lines.Add($Text)
+}
+
+# THE INSTALLATION ROOT IS SAID ONCE, ON THE HOME LINE, AND EVERY PATH UNDER IT IS PRINTED RELATIVE
+# TO IT. Printed whole, the root sat on six lines of this digest, so the digest grew by six
+# characters for every character of the checkout path, and a realistic installation went over the
+# inline limit from a long enough folder with nothing else changed (`kh-digest-length-long-path`).
+#
+# The root is data\'s parent, because data\ is the one directory every installation has at its root
+# and the other paths here all hang off the same root - so a digest run against another root, as the
+# suite runs it, is said relative to that root and not to the copy the script happens to live in. A
+# path outside it is printed whole, and so is everything when no root can be read: a relative path
+# against a root nobody named would be a path nobody can open.
+#
+# NOT used for a command printed to be copied and run, nor for a path a review surface's poll takes.
+# Those are absolute, because a relative path resolves against wherever the reader happens to be.
+function Format-DigestPath {
+    param([string]$Path)
+    if (-not $script:ShownRoot) { return $Path }
+    if (-not (Test-PathWithin -Path $Path -Root $script:ShownRoot)) { return $Path }
+    try {
+        $rel = [IO.Path]::GetRelativePath($script:ShownRoot, $Path)
+        if ($rel -eq '.') { 'HOME' } else { $rel }
+    } catch { $Path }
 }
 
 # An exception message can be a paragraph, and a diagnostic line in a bounded digest cannot be.
@@ -312,6 +336,20 @@ function Add-BoundedList {
 
 Add-Line ("=== KINGSHAND SESSION START - " + (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + " UTC ===")
 
+# The root every relative path below hangs off - see Format-DigestPath.
+$script:ShownRoot = $null
+try {
+    $parent = Split-Path -Path $DataPath -Parent
+    if (-not [string]::IsNullOrWhiteSpace($parent)) {
+        $script:ShownRoot = [IO.Path]::GetFullPath($parent)
+    }
+} catch { $script:ShownRoot = $null }
+if ($script:ShownRoot) {
+    Add-Line "HOME: $($script:ShownRoot) - a path below that is not written in full is relative to it."
+} else {
+    Add-Line "HOME: unreadable from the data directory '$DataPath' - every path below is written in full."
+}
+
 # --------------------------------------------------------------------------------
 # 0. First run. The SessionStart hook ships inside the repository, so this digest
 #    fires on a fresh clone before anything is installed. The skills load from
@@ -334,7 +372,10 @@ if (-not [string]::IsNullOrWhiteSpace($configuredHome) -and
     Add-Line ''
     Add-Line 'HOME MISMATCH'
     Add-Line "  This copy lives at $derivedHome"
-    Add-Line "  but KINGSHAND_HOME points at $configuredHome, so everything below is read from there."
+    $configuredShown = if ($script:ShownRoot -and (Test-SamePath $configuredHome $script:ShownRoot)) {
+        'HOME'
+    } else { $configuredHome }
+    Add-Line "  but KINGSHAND_HOME points at $configuredShown, so everything below is read from there."
     Add-Line '  Two installations are cross-wired. Run install.ps1 -Force here to claim it, or clear'
     Add-Line '  the variable to let each copy use its own.'
 }
@@ -360,7 +401,7 @@ if ($script:NotSetUp) {
 Add-Line ''
 Add-Line 'CONTEXT'
 Add-Line ''
-Add-Line "----- BEGIN instructions.md ($InstructionsPath) -----"
+Add-Line "----- BEGIN instructions.md ($(Format-DigestPath $InstructionsPath)) -----"
 try {
     if (-not (Test-PathQuiet $InstructionsPath)) {
         # ABSENT is a fact with a meaning, and it is not the same fact as an empty file. The King
@@ -591,7 +632,7 @@ try {
         if ($snap.registry.present) {
             Add-Line "  Projects: none registered - nothing can be dispatched until $next."
         } else {
-            Add-Line "  Projects: no registry at $RegistryPath - nothing can be dispatched until $next."
+            Add-Line "  Projects: no registry at $(Format-DigestPath $RegistryPath) - nothing can be dispatched until $next."
         }
     } else {
         $busy = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -747,7 +788,15 @@ Add-Line '  Pulse: arm it once, as a harness-tracked background job:'
 # A quote inside the path is doubled for the same reason - it is the only other character that
 # could end the string early. One segment per Join-Path argument, so the path carries this system's
 # own separator: a backslash in it is a literal file name character on macOS and Linux.
-Add-Line ("      Import-Module '" + (Join-Path $script:Root 'bin' 'Usage.psm1').Replace("'", "''") + "'")
+# Where KINGSHAND_HOME is set it is the root, and the shell the Hand runs this in inherits it from
+# the same process this hook did, so naming the variable keeps the line runnable without a second
+# copy of the root. Unset, the root is this copy's own location and has to be written out.
+$usageModule = if (-not [string]::IsNullOrWhiteSpace($env:KINGSHAND_HOME)) {
+    "(Join-Path `$env:KINGSHAND_HOME 'bin' 'Usage.psm1')"
+} else {
+    "'" + (Join-Path $script:Root 'bin' 'Usage.psm1').Replace("'", "''") + "'"
+}
+Add-Line "      Import-Module $usageModule"
 Add-Line '      Watch-UsagePulse'
 Add-Line '    It runs until the session ends rather than for a set number of ticks, and it speaks'
 Add-Line '    only when something has changed - so say in one line that it is on, because a quiet'
@@ -793,7 +842,7 @@ try {
         Add-Line '  Surfaces: no home directory to resolve lavish-axi''s session store against, so no'
         Add-Line '            review surface could be checked.'
     } elseif (-not (Test-PathQuiet $LavishStatePath)) {
-        Add-Line "  Surfaces: no session store at $LavishStatePath, so none has been opened on this"
+        Add-Line "  Surfaces: no session store at $(Format-DigestPath $LavishStatePath), so none has been opened on this"
         Add-Line '            machine yet and there is nothing to re-arm.'
     } else {
         $store    = Get-Content -LiteralPath $LavishStatePath -Raw -ErrorAction Stop | ConvertFrom-Json
@@ -803,7 +852,7 @@ try {
         if ($null -eq $sessions) {
             # The tool did not say, which is not the same as the tool saying there are none. Read
             # as "none" it would answer "nothing is waiting" to a question nobody asked it.
-            Add-Line "  Surfaces: the session store at $LavishStatePath named no sessions at all, so"
+            Add-Line "  Surfaces: the session store at $(Format-DigestPath $LavishStatePath) named no sessions at all, so"
             Add-Line '            which surfaces are open was not established.'
         } else {
             $rows    = @($sessions.PSObject.Properties | ForEach-Object { $_.Value })
@@ -815,10 +864,10 @@ try {
             $live  = @($holding | Where-Object { (Get-Field $_ 'status') -cne 'ended' })
 
             if ($holding.Count -eq 0) {
-                Add-Line "  Surfaces: none of the $($mine.Count) under $DataPath is holding anything nobody"
+                Add-Line "  Surfaces: none of the $($mine.Count) under $(Format-DigestPath $DataPath) is holding anything nobody"
                 Add-Line '            has collected.'
             } else {
-                Add-Line "  Surfaces: $($holding.Count) of $($mine.Count) under $DataPath hold something nobody"
+                Add-Line "  Surfaces: $($holding.Count) of $($mine.Count) under $(Format-DigestPath $DataPath) hold something nobody"
                 Add-Line '            has collected. `muster`''s `## The review surface` owns what a return'
                 Add-Line '            means, and each is named with the absolute path its poll takes.'
             }
@@ -840,7 +889,7 @@ try {
         }
     }
 } catch {
-    Add-Line ("  Surfaces: the session store at $LavishStatePath could not be read - " +
+    Add-Line ("  Surfaces: the session store at $(Format-DigestPath $LavishStatePath) could not be read - " +
               (Format-Fault $_.Exception.Message))
 }
 
@@ -851,7 +900,7 @@ try {
 #    never cut; everything else is a count, and the command that lists it is named.
 # --------------------------------------------------------------------------------
 Add-Line ''
-Add-Line "QUEUE  (tasks-axi ready --include-held, from $QueueRoot)"
+Add-Line "QUEUE  (tasks-axi ready --include-held, from $(Format-DigestPath $QueueRoot))"
 if (-not $script:Queue.ok) {
     Add-Line ("  QUEUE: $($script:Queue.error) Nothing here says what is queued - run " +
               'tasks-axi ready --include-held yourself.')
@@ -878,8 +927,8 @@ if (-not $script:Queue.ok) {
 #     Nothing schedules the check, so a machine that was off misses nothing: the
 #     next session that starts after seven days says so. Update-DependencyPins.ps1
 #     owns the record and what due means; this section asks it, and asks the
-#     backlog whether the check is already filed, and is silent when either says
-#     there is nothing to ask. CLAUDE.md's `## Session start` owns the question the
+#     backlog whether the check is already filed and still waiting, and is silent
+#     when either says there is nothing to ask. CLAUDE.md's `## Session start` owns the question the
 #     Hand puts to the King.
 #
 #     A record that cannot be read is said as unreadable and asked about as due,
@@ -908,20 +957,29 @@ if ($script:Maintainer -and -not $script:NotSetUp) { try {
         $id   = 'dep-check-{0}-w{1:00}' -f $year, $week
 
         # Filed is asked of tasks-axi by kind, and decoded by the TOON decoder that already reads its
-        # output elsewhere - `count` is a number the tool states, never something matched out of a
-        # line. Queued covers a held item too; tasks-axi lists a hold under its queued state.
+        # output elsewhere - `count` and each item's fields are values the tool states, never
+        # something matched out of a line. Queued covers a held item too; tasks-axi lists a hold
+        # under its queued state.
+        #
+        # Only an item still waiting counts as filed. An item whose date-gated hold has lapsed -
+        # tasks-axi says `held` no while it still carries the `hold_until` date - was a postponement
+        # that has run out, so it no longer answers for this week: left open after the check ran,
+        # one silenced the reminder for 16 days. An item never held, held with no date, or still
+        # held is waiting, and still counts. Update-DependencyPins.ps1 -Record closes every open
+        # item when the check runs, so this is the guard for an item that outlives its date anyway.
         $filed = $null
         $why   = ''
         try {
             if (-not (Get-Command tasks-axi -ErrorAction SilentlyContinue)) { throw 'tasks-axi is not on PATH.' }
             Import-Module (Join-Path $PSScriptRoot 'GateRun.psm1') -Force -ErrorAction Stop
-            $open = 0
+            $waiting = 0
             foreach ($state in 'queued', 'in_flight') {
                 $previous = Get-Location
                 try {
                     Set-Location -LiteralPath $QueueRoot
                     $global:LASTEXITCODE = 0
-                    $text = (& tasks-axi list --kind dependency-check --state $state 2>&1 | Out-String)
+                    $text = (& tasks-axi list --kind dependency-check --state $state `
+                                 --fields 'held,hold_until' 2>&1 | Out-String)
                     $code = $LASTEXITCODE
                 } finally {
                     Set-Location -LiteralPath $previous
@@ -935,9 +993,28 @@ if ($script:Maintainer -and -not $script:NotSetUp) { try {
                     -not [int]::TryParse("$($doc['count'])", [ref]$n)) {
                     throw 'its answer carried no count.'
                 }
-                $open += $n
+                if ($n -eq 0) { continue }
+                $rows = $null
+                if ($doc.Contains('tasks')) { $rows = $doc['tasks'] }
+                if ($rows -isnot [System.Collections.IList] -or $rows.Count -ne $n) {
+                    throw "its answer counted $n open items but did not list them."
+                }
+                foreach ($row in $rows) {
+                    if ($row -isnot [System.Collections.IDictionary] -or -not $row.Contains('held') -or
+                        -not $row.Contains('hold_until') -or "$($row['held'])" -notin 'yes', 'no') {
+                        throw 'its answer did not say whether each open item is held.'
+                    }
+                    # tasks-axi writes no date as `-`, which is not a date and so never lapses.
+                    $until  = [datetime]::MinValue
+                    $dated  = $row['hold_until'] -is [datetime] -or
+                              [datetime]::TryParseExact("$($row['hold_until'])", 'yyyy-MM-dd',
+                                  [cultureinfo]::InvariantCulture,
+                                  [System.Globalization.DateTimeStyles]::None, [ref]$until)
+                    $lapsed = "$($row['held'])" -eq 'no' -and $dated
+                    if (-not $lapsed) { $waiting++ }
+                }
             }
-            $filed = $open -gt 0
+            $filed = $waiting -gt 0
         } catch {
             $why = Format-Fault $_.Exception.Message
         }
@@ -1023,7 +1100,7 @@ try {
 
     if ($indexCount -gt 0 -or $unindexedCount -gt 0) {
         Add-Line ''
-        Add-Line "INDEX  ($DataPath\index.md, and index\<project>.md per project)"
+        Add-Line "INDEX  ($(Format-DigestPath (Join-Path $DataPath 'index.md')), and index\<project>.md per project)"
         if ($indexCount -gt 0) {
             $files   = if ($drift.indexed -eq 1) { 'file' }  else { 'files' }
             $indexes = if ($indexCount -eq 1)    { 'index' } else { 'indexes' }
@@ -1104,12 +1181,12 @@ try {
     foreach ($f in $plan.files) {
         $memoryBlock.Add('')
         if ($f.state -eq 'pointer') {
-            $memoryBlock.Add(("----- NOT PRINTED $($f.name) ($($f.path)) - $($f.characters) characters, " +
+            $memoryBlock.Add(("----- NOT PRINTED $($f.name) ($(Format-DigestPath $f.path)) - $($f.characters) characters, " +
                               'over the inline limit. Read it in full before acting on anything it ' +
                               'might govern. -----'))
             continue
         }
-        $memoryBlock.Add("----- BEGIN $($f.name) ($($f.path)) -----")
+        $memoryBlock.Add("----- BEGIN $($f.name) ($(Format-DigestPath $f.path)) -----")
         switch ($f.state) {
             # ABSENT is a fact with a meaning, and it is not the same fact as an empty file. One
             # says nothing has been recorded yet; the other says someone recorded nothing.
@@ -1124,7 +1201,8 @@ try {
     $memoryBlock.Add('')
     $memoryBlock.Add('MEMORY: king.md and learnings.md could not be planned - ' +
                      (Format-Fault $_.Exception.Message) + ' Read both in full: ' +
-                     (Join-Path $DataPath 'king.md') + ' and ' + (Join-Path $DataPath 'learnings.md') + '.')
+                     (Format-DigestPath (Join-Path $DataPath 'king.md')) + ' and ' +
+                     (Format-DigestPath (Join-Path $DataPath 'learnings.md')) + '.')
 }
 
 foreach ($line in $memoryHead)  { Add-Line $line }

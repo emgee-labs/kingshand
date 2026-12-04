@@ -347,8 +347,7 @@ Describe 'Grant-ClaudeFolderTrust records one worktree as trusted' {
 
     It 'returns granted=$false with reason no-config rather than inventing a config file' {
         # No ~\.claude.json means Claude Code has never run here. Writing one on its behalf would
-        # be guessing at a schema nobody has seen; the worker stops at the dialog and dispatch
-        # reports that plainly instead.
+        # be guessing at a schema nobody has seen; dispatch refuses on this result instead.
         Test-Path -LiteralPath $script:Config | Should -BeFalse
 
         $r = Grant-ClaudeFolderTrust -Path 'D:\repo\wt' -ConfigPath $script:Config
@@ -372,6 +371,119 @@ Describe 'Grant-ClaudeFolderTrust records one worktree as trusted' {
         New-ConfigFixture -Path $script:Config -Json '{"projects":{"D:/repo":{}}}' | Out-Null
         Grant-ClaudeFolderTrust -Path 'D:\repo\wt' -ConfigPath $script:Config | Out-Null
         Test-Path -LiteralPath "$($script:Config).kingshand-tmp" | Should -BeFalse
+    }
+}
+
+# Claude Code creates a folder's entry the first time it opens it, before the dialog is answered,
+# and keeps the entry with the flag false when the dialog is dismissed - so an entry that exists is
+# not an entry that is trusted. A checkout dispatch met exactly this: the folder's entry had been
+# there for months with the flag false, the grant reported it as already trusted, and the worker
+# stopped on the dialog.
+Describe 'Grant-ClaudeFolderTrust on an entry that is already there' {
+    BeforeEach {
+        $script:Case   = New-CaseDir
+        $script:Config = Join-Path $script:Case '.claude.json'
+    }
+
+    It 'sets a false flag to true, keeping every other key in the entry and its order' {
+        New-ConfigFixture -Path $script:Config -Json (
+            '{"projects":{"D:/repo":{"allowedTools":["Bash"],"hasTrustDialogAccepted":false,' +
+            '"lastSessionId":"abc","lastCost":1.5},"D:/other":{"x":1}},"top":"kept"}') | Out-Null
+
+        $r = Grant-ClaudeFolderTrust -Path 'D:\repo' -ConfigPath $script:Config
+        $r.granted | Should -BeTrue
+        $r.reason  | Should -Be 'updated'
+        $r.key     | Should -Be 'D:/repo'
+
+        $projects = Get-ConfigProjects -Path $script:Config
+        $projects.Count | Should -Be 2 -Because 'an update adds no project'
+        $entry = $projects['D:/repo']
+        $entry['hasTrustDialogAccepted'].GetValue[bool]() | Should -BeTrue
+        @($entry.AsObject() | ForEach-Object Key) |
+            Should -Be @('allowedTools', 'hasTrustDialogAccepted', 'lastSessionId', 'lastCost')
+        [string]$entry['lastSessionId'] | Should -Be 'abc'
+        $entry['allowedTools'].ToJsonString() | Should -Be '["Bash"]'
+        $projects['D:/other'].ToJsonString() | Should -Be '{"x":1}'
+    }
+
+    It 'adds the flag to an entry that has none, keeping the keys it had' {
+        New-ConfigFixture -Path $script:Config -Json (
+            '{"projects":{"D:/repo":{"allowedTools":[],"lastSessionId":"abc"}}}') | Out-Null
+
+        $r = Grant-ClaudeFolderTrust -Path 'D:\repo' -ConfigPath $script:Config
+        $r.granted | Should -BeTrue
+        $r.reason  | Should -Be 'updated'
+
+        $entry = (Get-ConfigProjects -Path $script:Config)['D:/repo']
+        $entry['hasTrustDialogAccepted'].GetValue[bool]() | Should -BeTrue
+        @($entry.AsObject() | ForEach-Object Key) |
+            Should -Be @('allowedTools', 'lastSessionId', 'hasTrustDialogAccepted')
+    }
+
+    It 'treats a flag that is not the JSON value true as not accepted' {
+        New-ConfigFixture -Path $script:Config `
+            -Json '{"projects":{"D:/repo":{"hasTrustDialogAccepted":"true"}}}' | Out-Null
+        (Grant-ClaudeFolderTrust -Path 'D:\repo' -ConfigPath $script:Config).reason |
+            Should -Be 'updated'
+        (Get-ConfigProjects -Path $script:Config)['D:/repo']['hasTrustDialogAccepted'].ToJsonString() |
+            Should -Be 'true'
+    }
+
+    It 'leaves an entry that is already true untouched, without writing the file' {
+        $json = '{"projects":{"D:/repo":{"hasTrustDialogAccepted":true,"lastCost":2}}}'
+        New-ConfigFixture -Path $script:Config -Json $json | Out-Null
+        $stamp = (Get-Item -LiteralPath $script:Config).LastWriteTimeUtc
+
+        $r = Grant-ClaudeFolderTrust -Path 'D:\repo' -ConfigPath $script:Config
+        $r.granted | Should -BeTrue
+        $r.reason  | Should -Be 'already'
+        [System.IO.File]::ReadAllText($script:Config) | Should -Be $json
+        (Get-Item -LiteralPath $script:Config).LastWriteTimeUtc | Should -Be $stamp
+    }
+
+    It 'refuses to replace an entry that is not an object, naming it' {
+        $json = '{"projects":{"D:/repo":"odd"}}'
+        New-ConfigFixture -Path $script:Config -Json $json | Out-Null
+        { Grant-ClaudeFolderTrust -Path 'D:\repo' -ConfigPath $script:Config } |
+            Should -Throw '*entry for D:/repo is not a JSON object*'
+        [System.IO.File]::ReadAllText($script:Config) | Should -Be $json
+    }
+}
+
+# A config that cannot be read or written is named, never swallowed into a not-granted result
+# that a caller could take for an ordinary state - and the file is left as it was.
+Describe 'Grant-ClaudeFolderTrust names a config it cannot read or write' {
+    BeforeEach {
+        $script:Case   = New-CaseDir
+        $script:Config = Join-Path $script:Case '.claude.json'
+    }
+
+    It 'throws naming a config that is not JSON, and changes nothing' {
+        New-ConfigFixture -Path $script:Config -Json '{ "projects": ' | Out-Null
+        { Grant-ClaudeFolderTrust -Path 'D:\repo\wt' -ConfigPath $script:Config } |
+            Should -Throw "*Could not read $($script:Config) as JSON*not recorded*unchanged*"
+        [System.IO.File]::ReadAllText($script:Config) | Should -Be '{ "projects": '
+    }
+
+    It 'throws naming a projects value that is not an object' {
+        New-ConfigFixture -Path $script:Config -Json '{"projects":[]}' | Out-Null
+        { Grant-ClaudeFolderTrust -Path 'D:\repo\wt' -ConfigPath $script:Config } |
+            Should -Throw '*projects value is not a JSON object*'
+    }
+
+    It 'throws naming a config it cannot write, and leaves the config unchanged' {
+        # A directory where the temp file goes is a write that fails on every system, with no
+        # permission bits to set or restore.
+        $json = '{"projects":{"D:/repo":{"hasTrustDialogAccepted":false}}}'
+        New-ConfigFixture -Path $script:Config -Json $json | Out-Null
+        $tmp = "$($script:Config).kingshand-tmp"
+        New-Item -ItemType Directory -Path $tmp | Out-Null
+
+        { Grant-ClaudeFolderTrust -Path 'D:\repo' -ConfigPath $script:Config } |
+            Should -Throw "*Could not write*$($script:Config)*not recorded*unchanged*"
+        [System.IO.File]::ReadAllText($script:Config) | Should -Be $json
+        Test-Path -LiteralPath $tmp -PathType Container |
+            Should -BeTrue -Because 'a directory it did not create is not its to remove'
     }
 }
 
