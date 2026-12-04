@@ -529,8 +529,10 @@ function Start-ColdReview {
     try { $r = & $DispatchScript @dispatchArgs }
     catch {
         $live = Get-HerdrLiveness
-        if ($live.state -ne 'unknown' -and
-            -not @($live.workers | Where-Object { $_.PSObject.Properties.Name -contains 'name' -and "$($_.name)" -eq $id })) {
+        $agentName = $null
+        try { $agentName = ConvertTo-HerdrAgentName -Name $id } catch { $agentName = $null }
+        if ($agentName -and $live.state -ne 'unknown' -and
+            -not @($live.workers | Where-Object { $_.PSObject.Properties.Name -contains 'name' -and "$($_.name)" -eq $agentName })) {
             Remove-Item -LiteralPath (Join-Path $reviewDir 'read-first' 'request.md') -Force -ErrorAction SilentlyContinue
         }
         throw

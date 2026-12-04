@@ -555,25 +555,30 @@ Describe 'Handing findings back' {
     }
 
     It 'keeps the stage when dispatch throws after the reviewer started, and never starts a second' {
+        $worker = 'kh-independent-review-layer'
         $repo = New-ColdRepo
         $null = Add-LogicChange -Repo $repo -Lines 40
         $data = New-ColdDir
-        $wd = New-WorkerDir -Data $data
+        $wd = New-WorkerDir -Data $data -Id $worker
         $null = Invoke-ColdWait -Repo $repo -Directory $wd -Request
+        # herdr registers an id over 32 characters as its first 25, a dash, and 6 hex of the id's SHA-256.
+        $hex = [BitConverter]::ToString([Security.Cryptography.SHA256]::HashData(
+            [Text.Encoding]::UTF8.GetBytes("$worker-review"))).Replace('-', '').Substring(0, 6).ToLowerInvariant()
+        $script:agentName = "kh-independent-review-lay-$hex"
         Mock -ModuleName ColdReview Get-HerdrLiveness {
-            [pscustomobject]@{ state = 'live'; workers = @([pscustomobject]@{ name = 'T-1-review' }); read = ''; evidence = '' }
+            [pscustomobject]@{ state = 'live'; workers = @([pscustomobject]@{ name = $script:agentName }); read = ''; evidence = '' }
         }
         $blocked = Join-Path (New-ColdDir) 'Dispatch-Blocked.ps1'
         Set-Content -LiteralPath $blocked -Encoding utf8 -Value @(
             'param([string]$RepoPath, [string]$Name, [string]$BriefPath, [string]$Base, [string]$DataPath, [string[]]$ReadPath = @())',
             'throw ''the worker is blocked on an interactive prompt''')
-        { Start-ColdReview -Worker 'T-1' -RepoPath $repo -Base main -DataPath $data `
+        { Start-ColdReview -Worker $worker -RepoPath $repo -Base main -DataPath $data `
               -DispatchScript $blocked -WarningAction SilentlyContinue } | Should -Throw '*interactive prompt*'
         Import-Module (Join-Path $PSScriptRoot '..' 'bin' 'Watch.psm1') -Force
-        Watch-ReviewRequest -Name 'T-1' -DataPath $data | Should -BeLike 'REVIEWER STARTED T-1*'
+        Watch-ReviewRequest -Name $worker -DataPath $data | Should -BeLike "REVIEWER STARTED $worker*"
 
-        Set-Content -LiteralPath (Join-Path $data 'T-1-review' 'report.md') -Value 'verdict: clear' -Encoding utf8
-        (Complete-ColdReview -Worker 'T-1' -DataPath $data -WarningAction SilentlyContinue).verdict |
+        Set-Content -LiteralPath (Join-Path $data "$worker-review" 'report.md') -Value 'verdict: clear' -Encoding utf8
+        (Complete-ColdReview -Worker $worker -DataPath $data -WarningAction SilentlyContinue).verdict |
             Should -Be 'clear'
     }
 
