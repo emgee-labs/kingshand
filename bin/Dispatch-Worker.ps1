@@ -23,6 +23,8 @@
     2. Resolve-BaseRef, BEFORE anything is spawned - or, where this dispatch was handed a -Base,
        that value instead, checked earlier still. Either way it refuses rather than inventing a
        ref, and a refusal after a worker exists would leave one running with nothing recorded.
+       It is settled before the dispatch file is written, because that file carries it in the
+       change classifier's command line.
     3. git worktree add - the isolated checkout the worker will never leave.
     4. Set-WorkerWorkspaceSettings - the two grants that used to be command-line flags. herdr
        cannot pass arguments to claude on Windows at all (it launches through Start-Process against
@@ -103,12 +105,14 @@
   derived from a file the index already lists at its own path, so Get-IndexableFiles excludes
   read-first\ and the drift count does not grow by one per dispatch forever.
 
-  UP TO THREE FILES ARE STAGED WITHOUT ANYONE PASSING THEM, keyed off the project this dispatch
-  already resolves from the registry: data\done-<project>.md, the standing criteria, and
+  UP TO FOUR FILES ARE STAGED WITHOUT ANYONE PASSING THEM, keyed off the project this dispatch
+  already resolves from the registry: data\done-<project>.md, the standing criteria,
   data\rules-<project>.md, the standing rules - conventions, vocabulary, exclusions, branch naming,
-  where a login is kept. Each is staged when it exists, and its absence is an ordinary state.
+  where a login is kept - and data\checks-<project>.psd1, the checks each tier of change runs,
+  which the change classifier below reads. Each is staged when it exists, and its absence is an
+  ordinary state.
 
-  THE THIRD IS THE FAMILY'S, and it is there because a set of repositories that share conventions
+  THE FOURTH IS THE FAMILY'S, and it is there because a set of repositories that share conventions
   should not have to repeat them once per repository. Where the project's registry entry carries a
   `+family:<name>` token, data\families\<name>.md is staged on exactly the same terms as the two
   above and named by a line of the same shape, under the leaf family-<name>.md. A family declared
@@ -145,7 +149,7 @@
   knows and nothing an earlier dispatch left behind. It is this script's own file: its first line is
   a heading this script composes, and a file at that path not opening with it is refused by name
   rather than overwritten. Every dispatch writes one, because every dispatch has at least the
-  background-process wait below to name, and it is never indexed: it is derived from the brief
+  background-process wait and the change classifier below to name, and it is never indexed: it is derived from the brief
   beside it and from files the index already lists, so Get-IndexableFiles excludes it as it
   excludes the read-first\ copies.
 
@@ -156,6 +160,12 @@
   but the brief's own directory - so the copy is what it runs. `muster`'s brief template owns when it
   must be used. A -ReadPath with the same file name is refused, because the two would land on one
   leaf.
+
+  EVERY WORKER IS HANDED THE CHANGE CLASSIFIER TOO, bin\Get-ChangeTier.ps1, on exactly the same
+  terms, and the dispatch file names it under `## Sizing your checks` with the one command line the
+  worker runs: this dispatch's base, and the copy of data\checks-<project>.psd1 where one was
+  staged. `muster`'s brief template owns when it runs and what the worker does with its answer
+  [rule:muster/change-sized-checks].
 
   The reverse also holds. A standing file the King has REMOVED must stop reaching the worker, so
   where this script's own composed line for that file was in its earlier dispatch file, the copy in
@@ -208,10 +218,10 @@
   follow is the settled-spec failure at a larger scale and worse, because it looks solved. Neither
   way past is an absence: an empty section, or a heading with nothing under it, still refuses.
 
-  UP TO FIVE PATHS do not count towards it, and all for one reason: each arrives by rote rather than
-  because this task touches it. THE STANDING FILES THIS PROJECT CARRIES are data\done-<project>.md
-  and data\rules-<project>.md for the project this dispatch resolved to, plus data\families\<name>.md
-  where its entry declares a family. All arrive on every brief for a project that has them - the
+  UP TO SIX PATHS do not count towards it, and all for one reason: each arrives by rote rather than
+  because this task touches it. THE STANDING FILES THIS PROJECT CARRIES are data\done-<project>.md,
+  data\rules-<project>.md and data\checks-<project>.psd1 for the project this dispatch resolved to,
+  plus data\families\<name>.md where its entry declares a family. All arrive on every brief for a project that has them - the
   criteria file because muster hands it over, and any of them because this script stages it whether
   or not anyone did. The other two are .claude\skills\witness\SKILL.md and
   bin\BrowserVerify.psm1, the browser procedure and the module it imports, which muster hands over on
@@ -262,8 +272,9 @@
   Everything else refused here is about a path that is known exactly, with nothing being read out of
   anything: a -ReadPath that is not on disk, a directory where a file was meant, a -ReadPath naming
   the family's own file this script attaches itself, two entries whose file names would collide in
-  the staging directory - the background-process wait's own leaf included - a standing file that is
-  there and cannot be opened, the background-process wait missing from this installation, and a
+  the staging directory - the background-process wait's and the change classifier's own leaves
+  included - a standing file that is there and cannot be opened, either of those two scripts missing
+  from this installation, and a
   dispatch file that is somebody else's or cannot be written to.
 
   The usage refusal is the one exception to that shape, and it is about a number rather than a path.
@@ -677,7 +688,7 @@ function New-FamilyEntry {
 #
 # `kind` says which of the two things a file is, and it is read only by the refusal below of a
 # -ReadPath naming the family's own file, which this script attaches itself. Everything else
-# here treats all three identically, which is the point: staged the same way, named the same way,
+# here treats all four identically, which is the point: staged the same way, named the same way,
 # discounted the same way, retired the same way.
 $standing = [ordered]@{}
 if ($project) {
@@ -697,6 +708,16 @@ if ($project) {
                 "naming, environment facts")
         how  = ('Read it in full before you start. It is reference to consult, not a list to ' +
                 'answer, so never self-report against its lines.')
+        kind = 'project'
+    }
+    # The checks each tier of change runs, which the change classifier reads rather than the
+    # worker. Absent is the ordinary state - every tier then runs everything - and the classifier's
+    # command line below names this copy only where it was staged.
+    $standing["checks-$project.psd1"] = @{
+        path = Join-Path $dataRoot "checks-$project.psd1"
+        what = "the checks each tier of change runs for $project"
+        how  = ('The change classifier reads it, through the command line under Sizing your checks ' +
+                'below; you do not run it yourself.')
         kind = 'project'
     }
     # Added LAST, so the project's own files are named above the family's in every brief and the
@@ -786,9 +807,28 @@ catch {
            "restore the file before dispatching. Nothing was created.")
 }
 
+# THE CHANGE CLASSIFIER, handed to EVERY worker on exactly the wait's terms and for the same
+# reason: a worker in another repository reaches nothing of kingshand's but the brief's directory,
+# so the copy is what it runs. `muster`'s brief template owns when it runs and what the worker does
+# with the answer. Same staging directory, same leaf-name space, the same refusal of a -ReadPath
+# under its name, and the same refusal of an installation that cannot open its own copy.
+$tierLeaf   = 'Get-ChangeTier.ps1'
+$tierSource = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot $tierLeaf))
+if ($staged.ContainsKey($tierLeaf)) {
+    throw ("Read first names $($staged[$tierLeaf]), and every dispatch copies kingshand's own " +
+           "change classifier to read-first under that same name, $tierLeaf. One would " +
+           "overwrite the other. Pass the file under a distinct name. Nothing was created.")
+}
+try { [System.IO.File]::OpenRead($tierSource).Dispose() }
+catch {
+    throw ("The change classifier at $tierSource, which every worker is handed, could not be " +
+           "opened ($($_.Exception.Message)). This installation is missing part of itself - " +
+           "restore the file before dispatching. Nothing was created.")
+}
+
 # What this dispatch attaches on its own, because nobody has to remember to. Order follows
-# $standing, so the criteria file is named before the project's rules file, and the family's shared
-# rules last of the three, in every brief.
+# $standing, so the criteria file is named before the project's rules file and its checks file,
+# and the family's shared rules last of the four, in every brief.
 #
 # ABSENT IS AN ORDINARY STATE and says so quietly: a project with none of them dispatches exactly as
 # it did before any existed, and a family declared before anybody wrote its file is that same state.
@@ -1003,7 +1043,7 @@ if ($gates.Count -gt 0) {
         }
     }
 
-    # The standing files this project carries do not count towards this - its own two, and its
+    # The standing files this project carries do not count towards this - its own three, and its
     # family's shared rules where its registry entry declares a family. Every one of them arrives on
     # EVERY brief for this project: the criteria file because muster passes it, and any of them
     # because this script attaches it whether or not anyone passed it. Counting one would make this
@@ -1137,6 +1177,34 @@ if ($gates.Count -gt 0) {
                "created.")
     }
 }
+
+# WHICH ref this is belongs to Resolve-BaseRef.ps1's header, and nothing here restates it. What
+# matters at this call site is that the one string it returns is used twice below - as the branch
+# point `git worktree add -b` cuts from, and as the base recorded for the landing gate - so on a
+# FIRST dispatch the recorded base is where the worktree actually started, by construction.
+#
+# That holds for the fresh-branch path and only that one. The two re-dispatch paths below do not
+# branch at all: one reuses a registered worktree without touching git, the other checks out a
+# branch that survived its worktree, and in both the branch point is whatever the earlier dispatch
+# chose - so the base resolved here, or handed in as a different -Base, need not be it. The result
+# says which path ran in `branchCut`, true only where this dispatch cut the branch from $base, and
+# Set-CrewRelaunch in Crew.psm1 owns what the record keeps on a re-dispatch: the base crew.json
+# already holds under this worker id, unless the branch was cut afresh.
+#
+# Resolved BEFORE the spawn on purpose: Resolve-BaseRef refuses rather than inventing a ref, and
+# a refusal after the worker exists would leave an orphaned agent running in the repo.
+#
+# WHERE this one string came from was decided at the top of the script, not here. A -Base handed to
+# this dispatch was verified there, on the resolver's own two grounds and before anything existed,
+# and it replaces the resolver rather than steering it; with none, Resolve-BaseRef is called exactly
+# as it always was. Either way what comes out is a single ref, used for both jobs below.
+#
+# Resolved HERE, before the dispatch file is composed, because that file hands the worker the
+# change classifier's command line with this base in it - the base its change is measured against
+# has to be the one its landing is measured against. Nothing is created before this point either.
+$base = if ($InCheckout)       { $checkoutBase }
+        elseif ($baseOverride) { $baseOverride }
+        else                   { Resolve-BaseRef -RepoPath $RepoPath }
 
 # WHAT THIS DISPATCH ADDS GOES TO ITS OWN FILE BESIDE THE BRIEF, NEVER INTO THE BRIEF. The header's
 # paragraph on the dispatch file owns why: an edit to a file the Hand just wrote comes back into the
@@ -1317,6 +1385,27 @@ $waitLines = @(
      'and the script''s own header lists its parameters.')
 )
 
+# The section naming the change classifier, on every dispatch, with the one command line the worker
+# runs: this dispatch's base, and the project's checks file where one was staged. Composed here
+# because only here are both known; the rule for what the worker does with the answer is the
+# brief's, from muster's template, and is not restated. Single quotes are doubled so a path or ref
+# holding one still reads as one argument.
+$tierCopy = Join-Path $readFirstDir $tierLeaf
+$quote    = { param($s) "'" + ($s -replace "'", "''") + "'" }
+$tierCall = "& $(& $quote $tierCopy) -Base $(& $quote $base)"
+$checksLeaf = if ($project) { "checks-$project.psd1" } else { '' }
+if ($checksLeaf -and @($autoStaged | Where-Object { $_.leaf -eq $checksLeaf }).Count -gt 0) {
+    $tierCall += " -ChecksPath $(& $quote (Join-Path $readFirstDir $checksLeaf))"
+}
+$tierLines = @(
+    '## Sizing your checks',
+    ("- ``$tierCopy`` - a runnable copy of kingshand's change classifier, put here by dispatch. Once " +
+     'your change is made, run it from inside your working copy exactly as below, and run the ' +
+     'checks its answer names - your brief''s `## Sizing your checks` section owns the rule, and ' +
+     'the script''s own header lists what it answers:'),
+    "  ``$tierCall``"
+)
+
 # The whole dispatch file. Composed in full every time rather than patched, so a re-dispatch writes
 # exactly what this dispatch knows and nothing an earlier one left behind. It always has something
 # to say now, because every dispatch hands over the background-process wait.
@@ -1329,6 +1418,7 @@ if ($autoLines.Count -gt 0) {
     $dispatchLines += @('', '## Read first', $autoLeadIn) + $autoLines
 }
 $dispatchLines += @('') + $waitLines
+$dispatchLines += @('') + $tierLines
 if ($checkoutLines.Count -gt 0) {
     $dispatchLines += @('') + $checkoutLines
 }
@@ -1378,6 +1468,7 @@ foreach ($a in $autoStaged) {
     Copy-Item -LiteralPath $a.path -Destination (Join-Path $readFirstDir $a.leaf) -Force
 }
 Copy-Item -LiteralPath $waitSource -Destination (Join-Path $readFirstDir $waitLeaf) -Force
+Copy-Item -LiteralPath $tierSource -Destination $tierCopy -Force
 
 # And the worker is told, because a copy nothing names reaches nobody. Written AFTER the copies, so
 # the file never names one that failed to arrive. Not indexed: it is derived from the brief beside
@@ -1397,29 +1488,6 @@ if ($dispatchWrite) {
 # naming it has gone. Fail in between either way and the worker is still told what is on disk.
 foreach ($copy in $staleCopies) { Remove-Item -LiteralPath $copy -Force }
 
-# WHICH ref this is belongs to Resolve-BaseRef.ps1's header, and nothing here restates it. What
-# matters at this call site is that the one string it returns is used twice below - as the branch
-# point `git worktree add -b` cuts from, and as the base recorded for the landing gate - so on a
-# FIRST dispatch the recorded base is where the worktree actually started, by construction.
-#
-# That holds for the fresh-branch path and only that one. The two re-dispatch paths below do not
-# branch at all: one reuses a registered worktree without touching git, the other checks out a
-# branch that survived its worktree, and in both the branch point is whatever the earlier dispatch
-# chose - so the base resolved here, or handed in as a different -Base, need not be it. The result
-# says which path ran in `branchCut`, true only where this dispatch cut the branch from $base, and
-# Set-CrewRelaunch in Crew.psm1 owns what the record keeps on a re-dispatch: the base crew.json
-# already holds under this worker id, unless the branch was cut afresh.
-#
-# Resolved BEFORE the spawn on purpose: Resolve-BaseRef refuses rather than inventing a ref, and
-# a refusal after the worker exists would leave an orphaned agent running in the repo.
-#
-# WHERE this one string came from was decided at the top of the script, not here. A -Base handed to
-# this dispatch was verified there, on the resolver's own two grounds and before anything existed,
-# and it replaces the resolver rather than steering it; with none, Resolve-BaseRef is called exactly
-# as it always was. Either way what comes out is a single ref, used for both jobs below.
-$base = if ($InCheckout)       { $checkoutBase }
-        elseif ($baseOverride) { $baseOverride }
-        else                   { Resolve-BaseRef -RepoPath $RepoPath }
 
 # SAID OUT LOUD ON EVERY DISPATCH THAT NAMED ITS OWN BASE, and unconditionally: the resolver is the
 # thing that warns when the branch point and the pull request target come apart, and naming a base

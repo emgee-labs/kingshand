@@ -269,10 +269,11 @@ that reason; the refusal is what stops a busy session skipping it.
 
 **The standing files this project carries do not discharge this.** The criteria file goes to
 `-ReadPath` on every brief for a project that has one, and dispatch attaches it,
-`data\rules-<project>.md` and the family's `data\families\<name>.md` whether or not anyone passes
-them, so a gate that counted any of them would be one no dispatch could ever fail again - worst of
-all the family's file, which would switch the gate off for every project in the family at once. So
-dispatch knows it, discounting all three from the paths that satisfy this refusal. Where one is the
+`data\rules-<project>.md`, `data\checks-<project>.psd1` and the family's `data\families\<name>.md`
+whether or not anyone passes them, so a gate that counted any of them would be one no dispatch could
+ever fail again - worst of all the family's file, which would switch the gate off for every project
+in the family at once. So dispatch knows it, discounting all four from the paths that satisfy this
+refusal. Where one is the
 only file this task touches, a line about the index still goes in the section beside it - but not
 the literal one above, which would tell the worker there is nothing beyond the brief in the same
 breath as handing it a file to read. Write what is true instead:
@@ -398,6 +399,27 @@ section. A helper once sat about 45 minutes on a server whose ready line it had 
 (`data\kh-worker-30s-process-check\report.md`).
 <!-- rule:muster/background-wait -->
 
+**`Sizing your checks` is a fixed section of every brief, written as the template has it.** A
+worker runs the checks its change warrants rather than every check every time, and **the size is
+read off the diff by `bin\Get-ChangeTier.ps1`, never judged by the worker** - left to judge, a
+worker leans towards testing less. It sorts the changed paths into `style` (styling, markup, images
+and copy only), `logic` (code in one area) or `shared` (shared code, a library, a manifest or
+lockfile, build or environment configuration, a schema or migration, or code across more than one
+area), and the highest any file reaches wins. An empty or unreadable diff is reported as that,
+never as `style`, and runs everything. What each tier runs is the project's
+`data\checks-<project>.psd1`, which you write, index and keep: **its typecheck runs at every
+tier**, `logic` adds the tests for the area touched, and `shared` names the full build and the full
+tests. **A project with no checks file runs everything its rules already ask for at every tier**, so
+nothing tests less than before the file existed. A `## Browser checks` section is never skipped,
+whatever the tier. The worker may run more than its tier asks and never less, and `report.md` says
+the tier, the files that decided it, what ran and what was skipped and why. Dispatch copies the
+classifier beside every brief, attaches the checks file where there is one, and writes the one
+command line with this work's base into the dispatch file, so pass `-ReadPath` for neither. The
+script's header owns the patterns, the file's keys and the answer. The review gate's own steps are
+not sized by this. Three two-line fixes once sat about two hours each behind a full build, the
+full tests and a browser run (`data\kh-change-sized-checks\report.md`).
+<!-- rule:muster/change-sized-checks -->
+
 Write `$env:KINGSHAND_HOME\data\<id>\brief.md`:
 
 ```markdown
@@ -436,6 +458,17 @@ parameter. It checks every 30 seconds and ends `ready`, `failed` with the line o
 says why, `timed-out` at its hard limit, or `unreadable`. Report anything but `ready` in `report.md`
 with the line it printed; never restart the process and wait again without saying so there. It sets
 no memory option: where a serve needs a larger heap, this project's rules file says how to start it.
+
+## Sizing your checks
+Your checks are sized to your change, and the size is read off the diff, never judged. Once your
+change is made - before any build, test or browser run - run
+`<the resolved KINGSHAND_HOME>\data\<id>\read-first\Get-ChangeTier.ps1` exactly as the dispatch file
+beside this brief writes it, which carries this work's base and the project's checks file where
+there is one. Run every command its answer lists under `run`, typecheck first; where it says
+`runEverything`, run every check this brief and the project's rules ask for. You may run more than
+it lists, never fewer, and a `## Browser checks` section below is never skipped. If your change
+grows, classify again. In `report.md`, under `## Change size`, write the tier, the files that
+decided it, each check run with its result, and each check skipped with the reason it gave.
 
 ## Browser checks  <- delete this whole section unless the task renders something to look at
 Read `<the resolved KINGSHAND_HOME>\data\<id>\read-first\SKILL.md` - the browser procedure, named
@@ -1183,14 +1216,16 @@ usual, and name the outcome to the King in one line.
 `bin\Herdr.psm1` owns the outcomes and the one Enter it may resend.
 
 **Dispatch attaches the standing files itself and names them in a file of its own - it never
-edits your brief.** `data\done-<project>.md` and `data\rules-<project>.md` are staged whenever they
-exist, keyed off the project the registry resolves from the repo path, and `data\families\<name>.md`
-with them where that project's entry carries a `+family:` token. A line naming each copy goes under
-`Read first` in `data\<id>\brief.dispatch.md`, the dispatch file beside the brief, which the
-worker's start prompt names beside the brief - the family's last of the three, saying in so many
-words that the project's own file wins where the two disagree. An `-InCheckout` dispatch puts its
-checkout warnings there too, and every dispatch names the copy of the background-process wait it
-stages beside the brief [rule:muster/background-wait]. It writes no line for a file you passed
+edits your brief.** `data\done-<project>.md`, `data\rules-<project>.md` and
+`data\checks-<project>.psd1` are staged whenever they exist, keyed off the project the registry
+resolves from the repo path, and `data\families\<name>.md` with them where that project's entry
+carries a `+family:` token. A line naming each copy goes under `Read first` in
+`data\<id>\brief.dispatch.md`, the dispatch file beside the brief, which the worker's start prompt
+names beside the brief - the family's last of the four, saying in so many words that the project's
+own file wins where the two disagree. An `-InCheckout` dispatch puts its checkout warnings there
+too, and every dispatch names the copy of the background-process wait it stages beside the brief
+[rule:muster/background-wait] and the copy of the change classifier with the command line that runs
+it [rule:muster/change-sized-checks]. It writes no line for a file you passed
 yourself - that one you already named - and the file is composed afresh on every dispatch, so
 re-dispatching adds nothing. Retire one of those files and re-dispatch the same ticket, and its line
 goes and dispatch deletes the copy, so removing a standing file is enough to stop it reaching a

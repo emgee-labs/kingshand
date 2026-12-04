@@ -27,7 +27,8 @@ Set-StrictMode -Version Latest
 # THE CANONICAL ORIGINAL is found by name, from the staging names Dispatch-Worker.ps1 composes:
 # `family-<name>.md` is data\families\<name>.md, `SKILL.md` and `BrowserVerify.psm1` are the browser
 # procedure and its module in this installation, `Wait-BackgroundProcess.ps1` is the background wait
-# in this installation's bin\, and every other leaf is data\<leaf> - where settled
+# and `Get-ChangeTier.ps1` the change classifier, both in this installation's bin\, and every other
+# leaf is data\<leaf> - where settled
 # files and every project's standing files live. A wrong guess here can only fail closed: the bytes
 # are compared before anything goes, so a candidate that is not the original keeps the copy.
 #
@@ -181,6 +182,7 @@ function Get-TidyOriginalPath {
     if ($Leaf -ceq 'SKILL.md') { return (Join-Path $KingshandHome '.claude' 'skills' 'witness' 'SKILL.md') }
     if ($Leaf -ceq 'BrowserVerify.psm1') { return (Join-Path $KingshandHome 'bin' 'BrowserVerify.psm1') }
     if ($Leaf -ceq 'Wait-BackgroundProcess.ps1') { return (Join-Path $KingshandHome 'bin' 'Wait-BackgroundProcess.ps1') }
+    if ($Leaf -ceq 'Get-ChangeTier.ps1') { return (Join-Path $KingshandHome 'bin' 'Get-ChangeTier.ps1') }
     if ($Leaf.StartsWith('family-', [StringComparison]::Ordinal) -and $Leaf.Length -gt 'family-.md'.Length -and
         $Leaf.EndsWith('.md', [StringComparison]::Ordinal)) {
         return (Join-Path $DataPath 'families' $Leaf.Substring('family-'.Length))
