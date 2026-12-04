@@ -529,7 +529,11 @@ function Start-ColdReview {
             (Join-Path $installRoot '.claude' 'skills' 'witness' 'SKILL.md'),
             (Join-Path $PSScriptRoot 'BrowserVerify.psm1'))
     }
-    $r = & $DispatchScript @dispatchArgs
+    try { $r = & $DispatchScript @dispatchArgs }
+    catch {
+        Remove-Item -LiteralPath (Join-Path $reviewDir 'read-first' 'request.md') -Force -ErrorAction SilentlyContinue
+        throw
+    }
     [pscustomobject]@{
         action = 'dispatched'; id = $id; head = $headSha; decision = $decision; dispatch = $r
         resultPath = ''

@@ -518,6 +518,28 @@ Describe 'Handing findings back' {
             Should -Be 'clear'
     }
 
+    It 'leaves the commit reviewable when dispatch refuses after staging' {
+        $repo = New-ColdRepo
+        $null = Add-LogicChange -Repo $repo -Lines 40
+        $data = New-ColdDir
+        $wd = New-WorkerDir -Data $data
+        $null = Invoke-ColdWait -Repo $repo -Directory $wd -Request
+        $refusing = Join-Path (New-ColdDir) 'Dispatch-Refuses.ps1'
+        Set-Content -LiteralPath $refusing -Encoding utf8 -Value @(
+            'param([string]$RepoPath, [string]$Name, [string]$BriefPath, [string]$Base, [string]$DataPath, [string[]]$ReadPath = @())',
+            'throw ''usage window held at 90 percent''')
+        { Start-ColdReview -Worker 'T-1' -RepoPath $repo -Base main -DataPath $data `
+              -DispatchScript $refusing -WarningAction SilentlyContinue } | Should -Throw '*usage window held*'
+        Import-Module (Join-Path $PSScriptRoot '..' 'bin' 'Watch.psm1') -Force
+        Watch-ReviewRequest -Name 'T-1' -DataPath $data | Should -BeLike 'REVIEW REQUESTED T-1*'
+
+        $stub = New-DispatchStub
+        $c = Start-ColdReview -Worker 'T-1' -RepoPath $repo -Base main -DataPath $data `
+                 -DispatchScript $stub.script -WarningAction SilentlyContinue
+        $c.action | Should -Be 'dispatched'
+        Test-Path -LiteralPath $stub.log | Should -BeTrue
+    }
+
     It 'refuses when the reviewer has written no findings at all' {
         $data = New-ColdDir
         $null = New-WorkerDir -Data $data
