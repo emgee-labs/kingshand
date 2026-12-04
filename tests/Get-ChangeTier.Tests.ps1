@@ -391,3 +391,46 @@ Describe 'Get-ChangeTier - a checks file that cannot be trusted' {
         $r.result.problem | Should -BeLike $Problem
     }
 }
+
+Describe 'Get-ChangeTier - one commit range, for the cold review' {
+    It 'reads the range to -Head alone, leaving uncommitted and untracked files out' {
+        $repo = New-TierRepo
+        Set-RepoFile -Repo $repo -Path 'src/app/billing/invoice.ts'
+        Save-Commit -Repo $repo
+        $head = (git -C $repo rev-parse HEAD).Trim()
+        Set-RepoFile -Repo $repo -Path 'package.json' -Value '{}'
+        Set-RepoFile -Repo $repo -Path 'src/other/new.ts'
+        $r = & $script:Tier -RepoPath $repo -Base main -Head $head 6>$null
+        $LASTEXITCODE | Should -Be 0
+        $r.tier | Should -Be 'logic'
+        @($r.files | ForEach-Object path) | Should -Be @('src/app/billing/invoice.ts')
+    }
+
+    It 'reads a -Head that does not resolve as unreadable' {
+        $repo = New-TierRepo
+        $r = & $script:Tier -RepoPath $repo -Base main -Head 'no-such-ref' 6>$null
+        $LASTEXITCODE | Should -Be 2
+        $r.tier | Should -Be 'unreadable'
+        $r.problem | Should -BeLike '*no-such-ref does not resolve*'
+    }
+
+    It 'hands back ReviewSkipLines from the checks file, and $null where it names none' {
+        $repo = New-TierRepo
+        Set-RepoFile -Repo $repo -Path 'src/app/billing/invoice.ts'
+        $with = New-ChecksFile -Lines @(
+            "@{ Typecheck = 'tsc'; Checks = @{ style = @(); logic = @(); shared = @() }; ReviewSkipLines = 40 }")
+        (Invoke-Tier -Repo $repo -ChecksPath $with).result.reviewSkipLines | Should -Be 40
+        (Invoke-Tier -Repo $repo -ChecksPath (New-ChecksFile -Lines $script:ChecksLines)).result.reviewSkipLines |
+            Should -BeNullOrEmpty
+    }
+
+    It 'refuses a ReviewSkipLines that is not a whole number in range' {
+        $repo = New-TierRepo
+        Set-RepoFile -Repo $repo -Path 'src/app/billing/invoice.ts'
+        $bad = New-ChecksFile -Lines @(
+            "@{ Typecheck = 'tsc'; Checks = @{ style = @(); logic = @(); shared = @() }; ReviewSkipLines = -1 }")
+        $t = Invoke-Tier -Repo $repo -ChecksPath $bad
+        $t.exit | Should -Be 2
+        $t.result.problem | Should -BeLike '*ReviewSkipLines*whole number from 0 to 100000*'
+    }
+}

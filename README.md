@@ -45,6 +45,12 @@ reads.
   paths it touches, and the project can say which checks each runs - the typecheck at every one. A
   two-line style fix no longer waits on the full build; a project that says nothing keeps running
   everything.
+- **A cold second review before anything leaves the machine.** Once a worker commits, a second
+  worker reviews the change from what was asked and the diff alone - never from the first worker's
+  own account of it - against one fixed checklist, while the first runs its own checks. The first
+  then waits for that result before its review gate, a push or a pull request. A trivial change
+  skips it, decided off the diff rather than by the worker. The same review can be pointed at a
+  teammate's pull request, delivering only its findings.
 - **A durable queue.** Work items, dependencies and held decisions survive a restart, because a
   decision that lives only in the conversation is a decision you will lose.
 - **A session-start digest.** The version you are on, registered projects, live workers, what the
@@ -351,8 +357,9 @@ bin\                    dispatch, worker state, registry, snapshot, digest, herd
                         version, self-update, browser verification, the away journal, the usage
                         window, a gate run's state and the wait on it, night's watch's guards,
                         the dependency pins, the work item link after a pull request, the
-                        wait every worker runs on a server it started in the background, and
-                        the classifier that sizes a worker's checks to its change
+                        wait every worker runs on a server it started in the background, the
+                        classifier that sizes a worker's checks to its change, and the cold
+                        second review a change gets before it leaves the machine
 .claude\skills\         twenty-one project-local skills. They load only in this directory
 tests\                  the Pester suite
 tools\herdr\            herdr at its pinned version, SHA-256 verified by the installer - gitignored,

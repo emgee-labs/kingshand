@@ -11,7 +11,10 @@
 
   WHAT IS READ: the paths changed against the merge base of -Base and HEAD - committed, staged and
   unstaged together, as `git diff --name-only --no-renames` against that merge base gives them,
-  plus every untracked file git does not ignore. A rename is read as the old path and the new one,
+  plus every untracked file git does not ignore. With -Head, the paths changed between that merge
+  base and the -Head commit instead, and nothing uncommitted or untracked: that is the form the
+  cold review's skip decision reads, because it decides about one commit rather than a working
+  copy [rule:muster/cold-review]. A rename is read as the old path and the new one,
   so moving a file out of a shared directory still counts the directory it left. Nothing reads what
   is inside any file: a path is classified by its name alone. Each git answer is read NUL-separated
   (`-z`), so no path is ever unquoted or split by hand.
@@ -62,6 +65,10 @@
                REPLACES that tier's defaults rather than adding to them.
     AreaDepth  optional, 1 to 20.
     Areas      optional, a table of area name to a list of patterns.
+    ReviewSkipLines
+               optional, 0 to 100000: the changed-line count under which a logic-tier change skips
+               the cold review. Read by bin\ColdReview.psm1, which owns the default; nothing here
+               acts on it beyond checking it and handing it back.
 
   Patterns are written with forward slashes, the way git names paths; one holding a backslash would
   never match, so it is refused rather than left to switch its tier off in silence.
@@ -94,6 +101,7 @@
     .run            the commands to run, typecheck first; empty when .runEverything is true
     .skipped        each command this tier does not run, with .command and .reason
     .problem        why the answer is unreadable, '' otherwise
+    .reviewSkipLines the checks file's ReviewSkipLines, or $null where it names none
     .line           the same one line
 
   The exit code is 0 for style, logic or shared, 1 for empty and 2 for unreadable. Never throws.
@@ -115,7 +123,10 @@ param(
     [string]$RepoPath = '.',
     # The project's checks file. '' - no file - is the ordinary state for a project nobody
     # configured, and it means run everything.
-    [string]$ChecksPath = ''
+    [string]$ChecksPath = '',
+    # The commit the change ends at. '' - every helper's own call - reads the working copy as it
+    # always did; bin\ColdReview.psm1 passes the commit a review was requested for.
+    [string]$Head = ''
 )
 
 Set-StrictMode -Version Latest
@@ -154,7 +165,8 @@ $defaultShared = @(
 
 $defaultAreaDepth = 3
 
-$checksKeys = @('Typecheck', 'Checks', 'Patterns', 'AreaDepth', 'Areas')
+$checksKeys = @('Typecheck', 'Checks', 'Patterns', 'AreaDepth', 'Areas', 'ReviewSkipLines')
+$script:reviewSkipLines = $null
 $tierNames  = @('style', 'logic', 'shared')
 
 function ConvertTo-OneLine {
@@ -190,6 +202,7 @@ function New-TierResult {
         run           = @($Run)
         skipped       = @($Skipped)
         problem       = $Problem
+        reviewSkipLines = $script:reviewSkipLines
         line          = "$Tier - $Say"
     }
 }
@@ -344,6 +357,16 @@ function Read-ChecksFile {
         $depth = $data.AreaDepth
     }
 
+    $skipLines = $null
+    if ($data.ContainsKey('ReviewSkipLines')) {
+        if ($data.ReviewSkipLines -isnot [int] -or $data.ReviewSkipLines -lt 0 -or
+            $data.ReviewSkipLines -gt 100000) {
+            return ("The checks file $Path gives ReviewSkipLines as something other than a whole " +
+                    'number from 0 to 100000.')
+        }
+        $skipLines = $data.ReviewSkipLines
+    }
+
     $areas = [ordered]@{}
     if ($data.ContainsKey('Areas')) {
         if ($data.Areas -isnot [hashtable]) {
@@ -369,6 +392,7 @@ function Read-ChecksFile {
         shared    = $shared
         depth     = $depth
         areas     = $areas
+        skipLines = $skipLines
     }
 }
 
@@ -394,6 +418,7 @@ try {
         $read = Read-ChecksFile -Path $ChecksPath
         if ($read -is [string]) { Exit-Unreadable $read }
         $settings = $read
+        $script:reviewSkipLines = $read.skipLines
     } else {
         $settings = [pscustomobject]@{
             typecheck = ''; checks = $null; style = $defaultStyle; shared = $defaultShared
@@ -416,17 +441,31 @@ try {
     $verify = Invoke-Git -Root $root -Arguments @('rev-parse', '--verify', '--quiet', "$Base^{commit}")
     if (-not $verify.ok) { Exit-Unreadable "The base $Base does not resolve to a commit in $root." }
 
-    $mb = Invoke-Git -Root $root -Arguments @('merge-base', $Base, 'HEAD')
+    $headRef = 'HEAD'
+    if (-not [string]::IsNullOrWhiteSpace($Head)) {
+        $headRef = $Head.Trim()
+        $hv = Invoke-Git -Root $root -Arguments @('rev-parse', '--verify', '--quiet', "$headRef^{commit}")
+        if (-not $hv.ok) { Exit-Unreadable "The head $headRef does not resolve to a commit in $root." }
+    }
+
+    $mb = Invoke-Git -Root $root -Arguments @('merge-base', $Base, $headRef)
     if (-not $mb.ok -or $mb.lines.Count -eq 0 -or -not $mb.lines[0].Trim()) {
-        Exit-Unreadable "HEAD in $root shares no history with $Base, so there is no merge base to diff from."
+        Exit-Unreadable "$headRef in $root shares no history with $Base, so there is no merge base to diff from."
     }
     $mergeBase = $mb.lines[0].Trim()
 
-    $diff = Invoke-Git -Root $root -Arguments @('diff', '--name-only', '--no-renames', '-z', $mergeBase)
+    # With -Head the change is one commit range and nothing in the working copy; without it, the
+    # working copy against the merge base, untracked files included.
+    $diffArgs = @('diff', '--name-only', '--no-renames', '-z', $mergeBase)
+    if ($headRef -ne 'HEAD') { $diffArgs += $headRef }
+    $diff = Invoke-Git -Root $root -Arguments $diffArgs
     if (-not $diff.ok) {
         Exit-Unreadable "git diff against $mergeBase failed (exit $($diff.code))." -MergeBase $mergeBase
     }
-    $untracked = Invoke-Git -Root $root -Arguments @('ls-files', '--others', '--exclude-standard', '-z')
+    $untracked = [pscustomobject]@{ ok = $true; code = 0; lines = @() }
+    if ($headRef -eq 'HEAD') {
+        $untracked = Invoke-Git -Root $root -Arguments @('ls-files', '--others', '--exclude-standard', '-z')
+    }
     if (-not $untracked.ok) {
         Exit-Unreadable "git could not list the untracked files (exit $($untracked.code))." -MergeBase $mergeBase
     }

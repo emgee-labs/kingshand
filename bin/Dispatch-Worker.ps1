@@ -167,6 +167,13 @@
   staged. `muster`'s brief template owns when it runs and what the worker does with its answer
   [rule:muster/change-sized-checks].
 
+  AND EVERY WORKER IS HANDED THE COLD-REVIEW WAIT, bin\Wait-ColdReview.ps1, on the same terms
+  again, named under `## Cold review` with its two command lines: the request, made once the
+  change is committed, and the wait, run before the review gate, a push or a pull request. Both
+  carry this brief's own directory, which is where the request is recorded and the result is
+  handed back. `muster` owns when a worker runs them [rule:muster/cold-review], and only a brief
+  with a `## Cold review` section of its own asks for either.
+
   The reverse also holds. A standing file the King has REMOVED must stop reaching the worker, so
   where this script's own composed line for that file was in its earlier dispatch file, the copy in
   read-first\ is deleted along with the line. Never a copy the Hand passed, whose line the Hand
@@ -272,9 +279,9 @@
   Everything else refused here is about a path that is known exactly, with nothing being read out of
   anything: a -ReadPath that is not on disk, a directory where a file was meant, a -ReadPath naming
   the family's own file this script attaches itself, two entries whose file names would collide in
-  the staging directory - the background-process wait's and the change classifier's own leaves
-  included - a standing file that is there and cannot be opened, either of those two scripts missing
-  from this installation, and a
+  the staging directory - the background-process wait's, the change classifier's and the cold-review
+  wait's own leaves included - a standing file that is there and cannot be opened, any of those three
+  scripts missing from this installation, and a
   dispatch file that is somebody else's or cannot be written to.
 
   The usage refusal is the one exception to that shape, and it is about a number rather than a path.
@@ -822,6 +829,22 @@ if ($staged.ContainsKey($tierLeaf)) {
 try { [System.IO.File]::OpenRead($tierSource).Dispose() }
 catch {
     throw ("The change classifier at $tierSource, which every worker is handed, could not be " +
+           "opened ($($_.Exception.Message)). This installation is missing part of itself - " +
+           "restore the file before dispatching. Nothing was created.")
+}
+
+# THE COLD-REVIEW WAIT, handed to EVERY worker on exactly the same terms, for the same reason: the
+# copy is what a worker in another repository can run. `muster` owns when it runs.
+$coldLeaf   = 'Wait-ColdReview.ps1'
+$coldSource = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot $coldLeaf))
+if ($staged.ContainsKey($coldLeaf)) {
+    throw ("Read first names $($staged[$coldLeaf]), and every dispatch copies kingshand's own " +
+           "cold-review wait to read-first under that same name, $coldLeaf. One would " +
+           "overwrite the other. Pass the file under a distinct name. Nothing was created.")
+}
+try { [System.IO.File]::OpenRead($coldSource).Dispose() }
+catch {
+    throw ("The cold-review wait at $coldSource, which every worker is handed, could not be " +
            "opened ($($_.Exception.Message)). This installation is missing part of itself - " +
            "restore the file before dispatching. Nothing was created.")
 }
@@ -1410,6 +1433,20 @@ $tierLines = @(
     "  ``$tierCall``"
 )
 
+# The section naming the cold-review wait, on every dispatch, with its two command lines. Both name
+# this brief's own directory, the one place the request is recorded and the result handed back; the
+# rule for when they run is the brief's, from muster's template, and is not restated here.
+$coldCopy  = Join-Path $readFirstDir $coldLeaf
+$coldLines = @(
+    '## Cold review',
+    ("- ``$coldCopy`` - a runnable copy of kingshand's cold-review wait, put here by dispatch. " +
+     'Run it only where your brief has a `## Cold review` section, which owns the rule, and ' +
+     'exactly as below - the request once your change is committed, the wait before the review ' +
+     'gate, a push or a pull request:'),
+    "  ``& $(& $quote $coldCopy) -Request -Directory $(& $quote $briefDir)``",
+    "  ``& $(& $quote $coldCopy) -Directory $(& $quote $briefDir)``"
+)
+
 # The whole dispatch file. Composed in full every time rather than patched, so a re-dispatch writes
 # exactly what this dispatch knows and nothing an earlier one left behind. It always has something
 # to say now, because every dispatch hands over the background-process wait.
@@ -1423,6 +1460,7 @@ if ($autoLines.Count -gt 0) {
 }
 $dispatchLines += @('') + $waitLines
 $dispatchLines += @('') + $tierLines
+$dispatchLines += @('') + $coldLines
 if ($checkoutLines.Count -gt 0) {
     $dispatchLines += @('') + $checkoutLines
 }
@@ -1473,6 +1511,7 @@ foreach ($a in $autoStaged) {
 }
 Copy-Item -LiteralPath $waitSource -Destination (Join-Path $readFirstDir $waitLeaf) -Force
 Copy-Item -LiteralPath $tierSource -Destination $tierCopy -Force
+Copy-Item -LiteralPath $coldSource -Destination $coldCopy -Force
 
 # And the worker is told, because a copy nothing names reaches nobody. Written AFTER the copies, so
 # the file never names one that failed to arrive. Not indexed: it is derived from the brief beside

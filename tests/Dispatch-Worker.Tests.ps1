@@ -1608,7 +1608,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
         It 'passes no checks file for a project that has none' {
             (Get-DispatchText $script:Plain).Contains('-ChecksPath') | Should -BeFalse
             (Get-StagedLeaves -Fixture $script:Plain) |
-                Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
+                Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
         }
 
         It 'attaches the project''s checks file and names its copy in the command line' {
@@ -1685,7 +1685,58 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             Remove-Item -LiteralPath $src -Force
             $null = Invoke-Dispatch -Fixture $f -Name 'T-9704'
             (Get-DispatchText $f).Contains('-ChecksPath') | Should -BeFalse
-            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
+        }
+    }
+
+    # Every worker is handed bin\Wait-ColdReview.ps1 and its two command lines, both naming the
+    # brief's own directory, where the request is recorded and the result handed back.
+    Context 'the cold-review wait every worker is handed' {
+        BeforeAll {
+            Set-AgentStartState
+            $script:ColdSource = Join-Path $PSScriptRoot '..' 'bin' 'Wait-ColdReview.ps1'
+            $script:Cold       = New-DispatchFixture 'cold-handed'
+            $script:ColdRes    = Invoke-Dispatch -Fixture $script:Cold -Name 'T-9801'
+            $script:ColdCopy   = Join-Path $script:Cold.BriefDir 'read-first' 'Wait-ColdReview.ps1'
+        }
+
+        It 'copies the script beside the brief, byte for byte' {
+            (Get-FileHash -LiteralPath $script:ColdCopy).Hash |
+                Should -Be (Get-FileHash -LiteralPath $script:ColdSource).Hash
+        }
+
+        It 'names the copy and both command lines, carrying the brief''s directory, under its own heading' {
+            $lines = @(Get-Content -LiteralPath (Get-DispatchFilePath $script:Cold))
+            $at = [array]::IndexOf($lines, '## Cold review')
+            $at | Should -BeGreaterThan 0
+            $lines[$at + 1].Contains($script:ColdCopy) | Should -BeTrue
+            $lines[$at + 1].Contains('`## Cold review` section, which owns the rule') | Should -BeTrue
+            $lines[$at + 2] | Should -Be "  ``& '$($script:ColdCopy)' -Request -Directory '$($script:Cold.BriefDir)'``"
+            $lines[$at + 3] | Should -Be "  ``& '$($script:ColdCopy)' -Directory '$($script:Cold.BriefDir)'``"
+        }
+
+        # The copy is what the worker runs, from inside its own worktree, into the brief's directory.
+        It 'records a request from inside the worker''s worktree' {
+            Push-Location $script:ColdRes.worktree
+            try { $r = & $script:ColdCopy -Request -Directory $script:Cold.BriefDir 6>$null }
+            finally { Pop-Location }
+            $LASTEXITCODE | Should -Be 0
+            $r.outcome | Should -Be 'requested'
+            Test-Path -LiteralPath (Join-Path $script:Cold.BriefDir 'review-request.md') | Should -BeTrue
+        }
+
+        It 'refuses a -ReadPath with the same file name, with nothing created' {
+            $f = New-DispatchFixture 'cold-collision'
+            $other = Join-Path $f.DataPath 'Wait-ColdReview.ps1'
+            Set-Content -LiteralPath $other -Value '# somebody else''s script' -Encoding utf8
+            Set-ReadFirstBrief -Fixture $f -Leaf @('Wait-ColdReview.ps1')
+
+            { & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9802' -BriefPath $f.BriefPath `
+                -DataPath $f.DataPath -ReadPath $other } |
+                Should -Throw '*cold-review wait*Nothing was created*'
+            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            (Get-CallLines $f).Count | Should -Be 0
         }
     }
 
@@ -3464,7 +3515,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $before = Get-BriefText -Fixture $f
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9006').id | Should -Be 'T-9006'
-            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
             (Get-DispatchText $f) | Should -Not -BeLike '*attached by dispatch from this project*'
             (Get-BriefText -Fixture $f) | Should -Be $before
         }
@@ -3478,7 +3529,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             Set-ReadFirstBrief -Fixture $f -Body @('- Nothing beyond this brief.')
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9007').id | Should -Be 'T-9007'
-            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
         }
 
         # The gate's premise is that a -ReadPath is evidence the Hand went through the index for
@@ -4082,7 +4133,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $r = & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9017' `
                 -BriefPath $f.BriefPath -DataPath $f.DataPath -WarningAction SilentlyContinue
             $r.id | Should -Be 'T-9017'
-            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
         }
 
         It 'refuses to register a project name that could not be composed into a file name' {
@@ -4225,7 +4276,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $before = Get-BriefText -Fixture $f
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9103').id | Should -Be 'T-9103'
-            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
             (Get-BriefText -Fixture $f) | Should -Be $before
         }
 
@@ -4240,7 +4291,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $before = Get-BriefText -Fixture $f
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9104').id | Should -Be 'T-9104'
-            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1', 'Wait-ColdReview.ps1')
             (Get-BriefText -Fixture $f) | Should -Be $before
         }
 

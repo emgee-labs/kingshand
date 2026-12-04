@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 Set-StrictMode -Version Latest
 
-# bin\Watch.psm1 and bin\Watch.ps1 are the Hand's four watches as short commands. What is pinned
+# bin\Watch.psm1 and bin\Watch.ps1 are the Hand's five watches as short commands. What is pinned
 # here is the contract the Hand relies on: every outcome the waits underneath can report comes back
 # as its own ONE line naming the outcome and what to do next, nothing is folded into a quieter
 # outcome, and a failure to read or to run is named as that failure.
@@ -906,7 +906,51 @@ Describe 'Resolving a worker to watch' {
     }
 }
 
+Describe 'A cold review request watch' {
+    BeforeEach {
+        $script:data = Join-Path $TestDrive "data-$([guid]::NewGuid().ToString('N'))"
+        $script:req = Join-Path (Join-Path $script:data 'T-1') 'review-request.md'
+        $null = New-Item -ItemType Directory -Force -Path (Split-Path $script:req)
+        $script:clock = Get-Date
+        Mock -ModuleName Watch Get-Date { $script:clock = $script:clock.AddMinutes(1); $script:clock }
+    }
+
+    It 'fires when the worker records its request' {
+        $p = $script:req
+        Mock -ModuleName Watch Start-Sleep {
+            Set-Content -LiteralPath $p -Value '# Cold review requested' -Encoding utf8
+        }.GetNewClosure()
+        $l = Watch-ReviewRequest -Name 'T-1' -DataPath $script:data
+        Assert-OneLine $l
+        $l | Should -BeLike 'REVIEW REQUESTED T-1 - *review-request.md was written after this watch started*Start-ColdReview -Worker T-1*'
+    }
+
+    It 'times out with its own outcome when nothing is requested' {
+        Mock -ModuleName Watch Start-Sleep { }
+        $l = Watch-ReviewRequest -Name 'T-1' -DataPath $script:data -TimeoutMinutes 5
+        Assert-OneLine $l
+        $l | Should -BeLike 'NO REVIEW REQUEST T-1 after 5 minutes*it does not exist*'
+    }
+
+    It 'says it cannot read a path that is not a file, never that nothing was requested' {
+        $null = New-Item -ItemType Directory -Force -Path $script:req
+        Mock -ModuleName Watch Start-Sleep { }
+        $l = Watch-ReviewRequest -Name 'T-1' -DataPath $script:data
+        $l | Should -BeLike 'UNREADABLE review request T-1*3 times in a row: it is a directory*'
+    }
+
+    It 'refuses an id that is not one path segment, and reads nothing' {
+        Mock -ModuleName Watch Start-Sleep { throw 'should not wait' }
+        $l = Watch-ReviewRequest -Name '..' -DataPath $script:data
+        $l | Should -BeLike 'NOT ARMED review*'
+    }
+}
+
 Describe 'The verb command' {
+    It 'answers one line when the review verb is given no worker' {
+        @(& $script:WatchScript review) | Should -BeLike 'NOT ARMED review - no worker id*'
+    }
+
     It 'answers one line naming why it could not arm, for an id the record does not have' {
         $out = @(& $script:WatchScript gate T-404 -StatePath (Join-Path $TestDrive 'none.json'))
         $out.Count | Should -Be 1
