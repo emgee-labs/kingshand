@@ -22,7 +22,8 @@
   on the King, and counts for the rest; and each memory file whole only where Memory.psm1 says the
   room is left, named in one line where it is not. A digest that is over anyway says so on its first
   line. The index section is where the index is and how far it has drifted, never what any indexed
-  file says.
+  file says. The installation root is said once, on the HOME line, and every path under it relative
+  to it, so a longer checkout path costs one copy of itself rather than one per path printed.
 
   The RE-ARM section is the one that is about what ISN'T there. A background job belongs to the
   session that armed it, so a restart takes the usage pulse and every review-surface poll with it
