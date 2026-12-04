@@ -112,6 +112,22 @@ Describe 'a staged copy of closed work' {
         @($r.removed) | Should -Contain $copy
         Test-Path -LiteralPath $wait | Should -BeTrue
     }
+
+    It 'finds the change classifier''s original in the installation''s bin' {
+        $tier = New-File (Join-Path $script:H 'bin\Get-ChangeTier.ps1') 'tier'
+        $copy = New-File (Join-Path $script:H 'data\T-1\read-first\Get-ChangeTier.ps1') 'tier'
+        $r = Invoke-Tidy $script:H -Apply
+        @($r.removed) | Should -Contain $copy
+        Test-Path -LiteralPath $tier | Should -BeTrue
+    }
+
+    It 'finds a project''s checks file''s original beside its other standing files' {
+        $checks = New-File (Join-Path $script:H 'data\checks-acme-web.psd1') 'checks'
+        $copy   = New-File (Join-Path $script:H 'data\T-1\read-first\checks-acme-web.psd1') 'checks'
+        $r = Invoke-Tidy $script:H -Apply
+        @($r.removed) | Should -Contain $copy
+        Test-Path -LiteralPath $checks | Should -BeTrue
+    }
 }
 
 Describe 'work that is not closed keeps everything' {

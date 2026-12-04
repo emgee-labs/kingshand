@@ -7105,7 +7105,7 @@ Describe 'a project has a standing definition of done, and repeated findings are
         Assert-Phrase -Text $script:CritStep2 -Where 'muster Step 2' `
             -Phrase '**The standing files this project carries do not discharge this.**'
         Assert-Phrase -Text $script:CritStep2 -Where 'muster Step 2' `
-            -Phrase ('dispatch knows it, discounting all three from the paths that satisfy this ' +
+            -Phrase ('dispatch knows it, discounting all four from the paths that satisfy this ' +
                      'refusal')
         Assert-Phrase -Text $script:CritStep2 -Where 'muster Step 2' `
             -Phrase ('Where one is the only file this task touches, a line about the index still ' +
@@ -8536,7 +8536,7 @@ Describe 'a project carries standing rules that reach every worker without being
     # pass is a file that gets forgotten, and the forgetting is silent.
     It 'CLAUDE.md says the dispatcher delivers all of them without being asked' {
         Assert-Phrase -Text $script:RulesOwn -Where 'CLAUDE.md ownership' `
-            -Phrase ('**All three reach a worker mechanically. `bin\Dispatch-Worker.ps1` ' +
+            -Phrase ('**All four reach a worker mechanically. `bin\Dispatch-Worker.ps1` ' +
                      'attaches whichever of them exist to every brief for that project and ' +
                      'names each copy in the file it writes beside the brief,**')
         Assert-Phrase -Text $script:RulesOwn -Where 'CLAUDE.md ownership' `
@@ -8729,7 +8729,7 @@ Describe 'a project carries standing rules that reach every worker without being
     It 'muster says the family line carries the precedence and the token retires it' {
         $step = Get-MusterStep 'Step 4 - Dispatch'
         Assert-Phrase -Text $step -Where 'muster Step 4' `
-            -Phrase ('the family''s last of the three, saying in so many words that the project''s ' +
+            -Phrase ('the family''s last of the four, saying in so many words that the project''s ' +
                      'own file wins where the two disagree')
         Assert-Phrase -Text $step -Where 'muster Step 4' `
             -Phrase ('taking the `+family:` token off the entry retires the family''s file the same way')
@@ -11519,5 +11519,65 @@ Describe 'every brief waits on a background process through the one script' {
         Assert-Phrase -Text (Get-HandSection 'Tooling') -Where 'the CLAUDE.md tooling table' `
             -Phrase ('| `bin\Wait-BackgroundProcess.ps1` | a worker''s one wait on a server or long ' +
                      'process it started in the background')
+    }
+}
+
+Describe 'every brief sizes its checks to its change, decided from the diff' {
+    # Two-line fixes waited hours behind a full build, the full tests and a browser run. The rule is
+    # muster's, the template carries it into every brief, dispatch hands over the classifier and the
+    # project's checks file, and the classifier's own behaviour is tested in Get-ChangeTier.Tests.ps1.
+    BeforeAll {
+        $script:Step2 = Get-MusterRegion -FromHeading 'Step 2 - Write a brief per unit of work' `
+                                         -ToHeading 'Step 3'
+    }
+
+    It 'muster states the rule in Step 2' {
+        foreach ($phrase in @(
+            '**`Sizing your checks` is a fixed section of every brief, written as the template has it.**',
+            '**the size is read off the diff by `bin\Get-ChangeTier.ps1`, never judged by the worker**',
+            'and the highest any file reaches wins. An empty or unreadable diff is reported as that, never as `style`, and runs everything.',
+            '**its typecheck runs at every tier**, `logic` adds the tests for the area touched, and `shared` names the full build and the full tests.',
+            '**A project with no checks file runs everything its rules already ask for at every tier**',
+            'A `## Browser checks` section is never skipped, whatever the tier.',
+            'The worker may run more than its tier asks and never less, and `report.md` says the tier, the files that decided it, what ran and what was skipped and why.',
+            'so pass `-ReadPath` for neither.',
+            'The review gate''s own steps are not sized by this.'
+        )) {
+            Assert-Phrase -Text $script:Step2 -Where 'muster Step 2' -Phrase $phrase
+        }
+    }
+
+    It 'the brief template carries the section, after Background processes and before Standing criteria' {
+        foreach ($phrase in @(
+            '## Sizing your checks Your checks are sized to your change, and the size is read off the diff, never judged.',
+            '`<the resolved KINGSHAND_HOME>\data\<id>\read-first\Get-ChangeTier.ps1` exactly as the dispatch file beside this brief writes it',
+            'Run every command its answer lists under `run`, typecheck first; where it says `runEverything`, run every check this brief and the project''s rules ask for.',
+            'You may run more than it lists, never fewer, and a `## Browser checks` section below is never skipped.',
+            'In `report.md`, under `## Change size`, write the tier, the files that decided it, each check run with its result, and each check skipped with the reason it gave.'
+        )) {
+            Assert-Phrase -Text $script:Step2 -Where 'the muster brief template' -Phrase $phrase
+        }
+        $script:Step2.IndexOf('## Sizing your checks Your checks') |
+            Should -BeGreaterThan $script:Step2.IndexOf('## Background processes Any server')
+        $script:Step2.IndexOf('## Sizing your checks Your checks') |
+            Should -BeLessThan $script:Step2.IndexOf('## Standing criteria <the lines of')
+    }
+
+    It 'muster says dispatch names the classifier and its command line in the dispatch file' {
+        Assert-Phrase -Text (Get-MusterStep 'Step 4') -Where 'muster Step 4' `
+            -Phrase 'and the copy of the change classifier with the command line that runs it.'
+    }
+
+    It 'gives the classifier its own row in the tooling table' {
+        Assert-Phrase -Text (Get-HandSection 'Tooling') -Where 'the CLAUDE.md tooling table' `
+            -Phrase ('| `bin\Get-ChangeTier.ps1` | sorts a worker''s change into style, logic or shared ' +
+                     'from the paths its diff touches')
+    }
+
+    It 'lists the checks file among what the Hand owns' {
+        Assert-Phrase -Text (Get-HandSection 'What you own') -Where 'the CLAUDE.md What you own list' `
+            -Phrase ('- `data\checks-<project>.psd1` - the checks each tier of change runs for one ' +
+                     'project, read by the change classifier rather than by a worker. Absent means ' +
+                     'every tier runs everything.')
     }
 }

@@ -1012,7 +1012,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
         }
 
         # The leaves dispatch staged in read-first\. Every dispatch stages the background-process
-        # wait, so a dispatch that attached nothing else stages exactly that one.
+        # wait and the change classifier, so a dispatch that attached nothing else stages those two.
         function Get-StagedLeaves {
             param([Parameter(Mandatory)]$Fixture)
             $dir = Join-Path $Fixture.BriefDir 'read-first'
@@ -1558,6 +1558,134 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
             Test-Path -LiteralPath (Join-Path $f.Repo '.claude\worktrees\T-9602') | Should -BeFalse
             (Get-CallLines $f).Count | Should -Be 0
+        }
+    }
+
+    # Every worker is handed bin\Get-ChangeTier.ps1 and the one command line that runs it, and the
+    # project's checks file where it has one - the classifier reads that file, not the worker.
+    Context 'the change classifier every worker is handed' {
+        BeforeAll {
+            Set-AgentStartState
+            $script:TierSource = Join-Path $PSScriptRoot '..' 'bin' 'Get-ChangeTier.ps1'
+            $script:Plain      = New-DispatchFixture 'tier-plain'
+            $script:PlainRes   = Invoke-Dispatch -Fixture $script:Plain -Name 'T-9701'
+            $script:PlainCopy  = Join-Path $script:Plain.BriefDir 'read-first' 'Get-ChangeTier.ps1'
+
+            # A registered project with a checks file: dispatch attaches it and names its copy in
+            # the classifier's command line.
+            $script:Sized = New-DispatchFixture 'tier-sized'
+            $null = Register-FixtureProject -Fixture $script:Sized
+            $script:ChecksSource = Join-Path $script:Sized.DataPath 'checks-acme-web.psd1'
+            Set-Content -LiteralPath $script:ChecksSource -Encoding utf8 -Value @(
+                '@{',
+                "    Typecheck = 'npm run typecheck'",
+                '    Checks    = @{',
+                '        style  = @()',
+                "        logic  = @('npm test -- {area}')",
+                "        shared = @('npm run build', 'npm test')",
+                '    }',
+                '}'
+            )
+            $script:SizedRes  = Invoke-Dispatch -Fixture $script:Sized -Name 'T-9702'
+            $script:SizedRF   = Join-Path $script:Sized.BriefDir 'read-first'
+        }
+
+        It 'copies the classifier beside the brief, byte for byte' {
+            Test-Path -LiteralPath $script:PlainCopy -PathType Leaf | Should -BeTrue
+            (Get-FileHash -LiteralPath $script:PlainCopy).Hash |
+                Should -Be (Get-FileHash -LiteralPath $script:TierSource).Hash
+        }
+
+        It 'names the copy and the command line, carrying this dispatch''s base, under its own heading' {
+            $lines = @(Get-Content -LiteralPath (Get-DispatchFilePath $script:Plain))
+            $at = [array]::IndexOf($lines, '## Sizing your checks')
+            $at | Should -BeGreaterThan 0
+            $lines[$at + 1].Contains($script:PlainCopy) | Should -BeTrue
+            $lines[$at + 1].Contains('`## Sizing your checks` section owns the rule') | Should -BeTrue
+            $lines[$at + 2] | Should -Be "  ``& '$($script:PlainCopy)' -Base '$($script:PlainRes.base)'``"
+        }
+
+        It 'passes no checks file for a project that has none' {
+            (Get-DispatchText $script:Plain).Contains('-ChecksPath') | Should -BeFalse
+            (Get-StagedLeaves -Fixture $script:Plain) |
+                Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
+        }
+
+        It 'attaches the project''s checks file and names its copy in the command line' {
+            $copy = Join-Path $script:SizedRF 'checks-acme-web.psd1'
+            (Get-FileHash -LiteralPath $copy).Hash |
+                Should -Be (Get-FileHash -LiteralPath $script:ChecksSource).Hash
+            $text = Get-DispatchText $script:Sized
+            $text.Contains("- ``$copy`` - the checks each tier of change runs for acme-web, attached " +
+                           "automatically at dispatch from ``$($script:ChecksSource)``") | Should -BeTrue
+            $tierCopy = Join-Path $script:SizedRF 'Get-ChangeTier.ps1'
+            $text.Contains("``& '$tierCopy' -Base '$($script:SizedRes.base)' -ChecksPath '$copy'``") |
+                Should -BeTrue
+        }
+
+        # The copies are what the worker runs, from inside the repository it is working on, against
+        # the base its dispatch named.
+        It 'classifies a change made in the worktree, through the copies dispatch staged' {
+            $wt = $script:SizedRes.worktree
+            New-Item -ItemType Directory -Force -Path (Join-Path $wt 'src\app\billing') | Out-Null
+            Set-Content -LiteralPath (Join-Path $wt 'src\app\billing\invoice.ts') -Value 'x' -Encoding utf8
+            Push-Location $wt
+            try {
+                $r = & (Join-Path $script:SizedRF 'Get-ChangeTier.ps1') -Base $script:SizedRes.base `
+                        -ChecksPath (Join-Path $script:SizedRF 'checks-acme-web.psd1') 6>$null
+            } finally { Pop-Location }
+            $LASTEXITCODE | Should -Be 0
+            $r.tier | Should -Be 'logic'
+            @($r.run) | Should -Be @('npm run typecheck', 'npm test -- src/app/billing')
+        }
+
+        It 'refuses a -ReadPath with the same file name, with nothing created' {
+            $f = New-DispatchFixture 'tier-collision'
+            $other = Join-Path $f.DataPath 'Get-ChangeTier.ps1'
+            Set-Content -LiteralPath $other -Value '# somebody else''s script' -Encoding utf8
+            Set-ReadFirstBrief -Fixture $f -Leaf @('Get-ChangeTier.ps1')
+
+            { & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9703' -BriefPath $f.BriefPath `
+                -DataPath $f.DataPath -ReadPath $other } |
+                Should -Throw '*change classifier*Nothing was created*'
+            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+            Test-Path -LiteralPath (Get-DispatchFilePath $f) | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $f.Repo '.claude\worktrees\T-9703') | Should -BeFalse
+            (Get-CallLines $f).Count | Should -Be 0
+        }
+
+        It 'still names the checks file in the command line when the brief passed it by hand' {
+            Set-AgentStartState
+            $f = New-DispatchFixture 'tier-by-hand'
+            $null = Register-FixtureProject -Fixture $f
+            $src = Join-Path $f.DataPath 'checks-acme-web.psd1'
+            Set-Content -LiteralPath $src -Encoding utf8 -Value @(
+                "@{ Typecheck = 'tsc'; Checks = @{ style = @(); logic = @(); shared = @() } }")
+            Set-ReadFirstBrief -Fixture $f -Body @(
+                "- ``$($f.BriefDir)$($script:Sep)$($script:RF)checks-acme-web.psd1`` - the checks, copied from ``$src``.")
+
+            & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9705' `
+                -BriefPath $f.BriefPath -DataPath $f.DataPath -ReadPath $src | Out-Null
+            $copy = Join-Path $f.BriefDir 'read-first' 'checks-acme-web.psd1'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+            (Get-DispatchText $f).Contains("-ChecksPath '$copy'") | Should -BeTrue
+        }
+
+        # A checks file the King removes stops reaching the worker, and the command line stops
+        # naming it, on the next dispatch of the same brief.
+        It 'retires the checks file''s copy and drops it from the command line once it is gone' {
+            $f = New-DispatchFixture 'tier-retire'
+            $null = Register-FixtureProject -Fixture $f
+            $src = Join-Path $f.DataPath 'checks-acme-web.psd1'
+            Set-Content -LiteralPath $src -Encoding utf8 -Value @(
+                "@{ Typecheck = 'tsc'; Checks = @{ style = @(); logic = @(); shared = @() } }")
+            $null = Invoke-Dispatch -Fixture $f -Name 'T-9704'
+            (Get-DispatchText $f).Contains('-ChecksPath') | Should -BeTrue
+
+            Remove-Item -LiteralPath $src -Force
+            $null = Invoke-Dispatch -Fixture $f -Name 'T-9704'
+            (Get-DispatchText $f).Contains('-ChecksPath') | Should -BeFalse
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
         }
     }
 
@@ -3328,7 +3456,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
         }
 
         # A project with neither file dispatches exactly as it did before either existed.
-        It 'attaches nothing and stages only the background-process wait for a project with neither file' {
+        It 'attaches nothing and stages only the two scripts every worker gets for a project with neither file' {
             Set-AgentStartState
             $f = New-DispatchFixture 'standing-neither'
             Register-FixtureProject -Fixture $f | Out-Null
@@ -3336,7 +3464,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $before = Get-BriefText -Fixture $f
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9006').id | Should -Be 'T-9006'
-            Get-StagedLeaves -Fixture $f | Should -Be @('Wait-BackgroundProcess.ps1')
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
             (Get-DispatchText $f) | Should -Not -BeLike '*attached by dispatch from this project*'
             (Get-BriefText -Fixture $f) | Should -Be $before
         }
@@ -3350,7 +3478,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             Set-ReadFirstBrief -Fixture $f -Body @('- Nothing beyond this brief.')
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9007').id | Should -Be 'T-9007'
-            Get-StagedLeaves -Fixture $f | Should -Be @('Wait-BackgroundProcess.ps1')
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
         }
 
         # The gate's premise is that a -ReadPath is evidence the Hand went through the index for
@@ -3954,7 +4082,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $r = & $script:DispatchScript -RepoPath $f.Repo -Name 'T-9017' `
                 -BriefPath $f.BriefPath -DataPath $f.DataPath -WarningAction SilentlyContinue
             $r.id | Should -Be 'T-9017'
-            Get-StagedLeaves -Fixture $f | Should -Be @('Wait-BackgroundProcess.ps1')
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
         }
 
         It 'refuses to register a project name that could not be composed into a file name' {
@@ -4097,7 +4225,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $before = Get-BriefText -Fixture $f
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9103').id | Should -Be 'T-9103'
-            Get-StagedLeaves -Fixture $f | Should -Be @('Wait-BackgroundProcess.ps1')
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
             (Get-BriefText -Fixture $f) | Should -Be $before
         }
 
@@ -4112,7 +4240,7 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             $before = Get-BriefText -Fixture $f
 
             (Invoke-Dispatch -Fixture $f -Name 'T-9104').id | Should -Be 'T-9104'
-            Get-StagedLeaves -Fixture $f | Should -Be @('Wait-BackgroundProcess.ps1')
+            (Get-StagedLeaves -Fixture $f) | Should -Be @('Get-ChangeTier.ps1', 'Wait-BackgroundProcess.ps1')
             (Get-BriefText -Fixture $f) | Should -Be $before
         }
 
