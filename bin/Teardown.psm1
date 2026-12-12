@@ -27,8 +27,9 @@ Set-StrictMode -Version Latest
 #      A commit that fails those tests by hash is still safe when its content is already in the
 #      base branch, because the review gate rewrites a helper's commits before it pushes and a
 #      squash merge makes new ones, so landed work routinely carries a hash no remote has. The base
-#      branch is origin's copy of it, fetched read-only first, where the base is written
-#      `origin/<branch>` and the repository has an origin; otherwise the local branch. Git answers
+#      branch is origin's copy of it, fetched read-only first under a hard time limit, where the
+#      base is written `origin/<branch>` and the repository has an origin; otherwise the local
+#      branch. Git answers
 #      both content questions: `git cherry` finds a commit whose patch the base already holds, and
 #      a commit none of whose own paths differ between the base and the copy's tip holds nothing
 #      the base lacks. A commit that touches no path is never vouched for this way. A base that
@@ -227,21 +228,45 @@ function Resolve-ContentBase {
 }
 
 # Updates origin's copy of one branch from the server, read-only there. '' when it did, otherwise
-# what git said. Nothing is asked for at a terminal, and a transfer that stalls ends.
+# what went wrong. The child runs with git's and the credential manager's prompts turned off, and
+# whatever the transport - a login wanted, an ssh host key or passphrase asked for, a connection
+# that stalls - it is killed once it has run $script:FetchTimeoutSeconds, as Update.psm1's remote
+# read is.
+$script:FetchTimeoutSeconds = 60
 function Update-ContentBase {
     param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string]$Branch)
 
-    $prompt = $env:GIT_TERMINAL_PROMPT
-    $env:GIT_TERMINAL_PROMPT = '0'
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $git) { return 'git is not on PATH' }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName               = $git.Source
+    $psi.UseShellExecute        = $false
+    $psi.CreateNoWindow         = $true
+    $psi.RedirectStandardInput  = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError  = $true
+    $psi.Environment['GIT_TERMINAL_PROMPT'] = '0'
+    $psi.Environment['GCM_INTERACTIVE']     = 'never'
+    foreach ($a in @('-C', $Directory, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin',
+                     "+refs/heads/$($Branch):refs/remotes/origin/$Branch")) {
+        $psi.ArgumentList.Add($a)
+    }
+    try { $p = [System.Diagnostics.Process]::Start($psi) } catch { return $_.Exception.Message }
     try {
-        $r = Invoke-TeardownGit -Directory $Directory -Arguments @(
-            '-c', 'credential.interactive=never', '-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=60',
-            'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin',
-            "+refs/heads/$($Branch):refs/remotes/origin/$Branch")
-    } finally { $env:GIT_TERMINAL_PROMPT = $prompt }
-    if ($r.ok) { return '' }
-    if ($r.text) { return ($r.text -replace '\s+', ' ').Trim() }
-    "exit $($r.code)"
+        $p.StandardInput.Close()
+        # Both streams are read before the wait, so a full pipe cannot hold the child up.
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($script:FetchTimeoutSeconds * 1000)) {
+            try { $p.Kill($true) } catch { }
+            return "origin did not answer within $($script:FetchTimeoutSeconds) seconds"
+        }
+        $null = [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($outTask, $errTask), 5000)
+        if ($p.ExitCode -eq 0) { return '' }
+        $err = if ($errTask.IsCompletedSuccessfully) { ("$($errTask.Result)" -replace '\s+', ' ').Trim() } else { '' }
+        if ($err) { return $err }
+        "exit $($p.ExitCode)"
+    } finally { $p.Dispose() }
 }
 
 # git's NUL-separated list of path names, as a set. $null where git could not answer.
@@ -264,13 +289,14 @@ function Get-TeardownPathSet {
 #   .count  the number, or $null where it could not be read
 #   .why    where .count is $null, what could not be read, or '' where git said nothing more
 #
-# $Fetched holds the bases already fetched in this cleanup, so one cleanup fetches each once.
+# $Fetched holds the bases already fetched in this cleanup, so one cleanup fetches each once; every
+# caller passes the one set Invoke-CopyTeardown makes.
 function Get-UnlandedCount {
     param(
         [Parameter(Mandatory)][string]$Directory,
         [Parameter(Mandatory)][string]$Rev,
         [string]$Base = '',
-        $Fetched = $null
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.HashSet[string]]$Fetched
     )
 
     $say = { param($count, $why) [pscustomobject]@{ count = $count; why = $why } }
@@ -282,10 +308,10 @@ function Get-UnlandedCount {
     if ($null -eq $target) { return & $say $unsafe.Count '' }
     $unread = { param($what) & $say $null "its base $Base $what - whether its commits already landed is unread" }
     if ($target.fetch) {
-        if ($null -eq $Fetched -or -not $Fetched.Contains($Base)) {
+        if (-not $Fetched.Contains($Base)) {
             $err = Update-ContentBase -Directory $Directory -Branch $target.fetch
             if ($err) { return & $unread "could not be fetched ($err)" }
-            if ($null -ne $Fetched) { $null = $Fetched.Add($Base) }
+            $null = $Fetched.Add($Base)
         }
         # The fetch may have brought the very commits in by hash.
         $unsafe = Get-UnsafeCommits -Directory $Directory -Rev $Rev -Base $Base
@@ -391,7 +417,11 @@ function Restore-DispatchSettings {
 #   .why       '' when it may, otherwise the reason it is kept
 #   .settings  Get-DispatchSettingsEdit's .edit, for step 6
 function Get-CopyRefusal {
-    param([Parameter(Mandatory)][string]$CopyPath, [string]$Base = '', $Fetched = $null)
+    param(
+        [Parameter(Mandatory)][string]$CopyPath,
+        [string]$Base = '',
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.HashSet[string]]$Fetched
+    )
 
     $say = { param($why, $settings) [pscustomobject]@{ why = $why; settings = $settings } }
     $settings = Get-DispatchSettingsEdit -CopyPath $CopyPath
@@ -419,7 +449,10 @@ function Get-CopyRefusal {
 
 # Whether a folder git no longer lists may be deleted, by the rule this module's header owns.
 function Test-UnlistedCopyRemovable {
-    param([string]$CopyPath, [string]$RepoPath, [string]$Branch, [string]$Stage, [string]$Base, $Fetched = $null)
+    param(
+        [string]$CopyPath, [string]$RepoPath, [string]$Branch, [string]$Stage, [string]$Base,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.HashSet[string]]$Fetched
+    )
 
     try { $entries = @(Get-ChildItem -LiteralPath $CopyPath -Force -ErrorAction Stop) } catch { return $false }
     if (@($entries | Where-Object { $script:BuildOutput -notcontains $_.Name }).Count -eq 0) { return $true }
