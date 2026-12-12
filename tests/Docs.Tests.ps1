@@ -1490,6 +1490,10 @@ Describe 'teardown is one command whose header owns the order, and never kills' 
         Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `
             -Phrase '**`kept` is an answer to read, never one to force past.**'
         Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `
+            -Phrase 'cannot count as landed by hash or by content, is unlanded work'
+        Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `
+            -Phrase 'A base that could not be fetched or read is unread, not unlanded'
+        Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `
             -Phrase ('`prompt-box-not-empty` means the worker''s input box holds text and nothing ' +
                      'was sent - load `rally`.')
         Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `

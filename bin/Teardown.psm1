@@ -24,6 +24,16 @@ Set-StrictMode -Version Latest
 #      no commit, only the remote test counts; a base that cannot be read is never taken as safe.
 #      The kingshand gate's own `no-mistakes` remote is not counted as a remote here: it is a local
 #      repository on this machine, and a commit only there has not reached a server.
+#      A commit that fails those tests by hash is still safe when its content is already in the
+#      base branch, because the review gate rewrites a helper's commits before it pushes and a
+#      squash merge makes new ones, so landed work routinely carries a hash no remote has. The base
+#      branch is origin's copy of it, fetched read-only first under a hard time limit, where the
+#      base is written `origin/<branch>` and the repository has an origin; otherwise the local
+#      branch. Git answers both content questions: `git cherry` finds a commit whose patch the
+#      base already holds, and a commit none of whose own paths differ between the base and the
+#      copy's tip holds nothing the base lacks. A commit that touches no path is never vouched for this way. A base that
+#      names a commit, or no branch at all, has no content test. A fetch or read that fails keeps
+#      the copy with the reason `its base <base> could not be ...`, never as landed.
 #      Dispatch writes .claude/settings.local.json into every copy, and where a project tracks
 #      that file, or neither tracks nor ignores it, dispatch's own write reads as a change. It is
 #      left out of the uncommitted check only while ClaudeWorkspace.psm1's record says the file
@@ -167,9 +177,9 @@ function Test-TeardownRegistered {
     $false
 }
 
-# How many commits reachable from $Rev are not yet safe by step 2's test, or $null where git could
-# not say.
-function Get-UnpushedCount {
+# The commits reachable from $Rev that are not yet safe by hash, by step 2's test, as one list of
+# ids, or $null where git could not say.
+function Get-UnsafeCommits {
     param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string]$Rev, [string]$Base = '')
 
     # The pattern carries no refs/remotes/ prefix: git matches an --exclude given to --remotes
@@ -187,11 +197,159 @@ function Get-UnpushedCount {
         $c = Invoke-TeardownGit -Directory $Directory -Arguments @('rev-parse', '--verify', '--quiet', "$Base^{commit}")
         if ($c.ok -and $c.text -match '^[0-9a-f]{40,64}$') { $not += $c.text }
     }
-    $r = Invoke-TeardownGit -Directory $Directory -Arguments (@('rev-list', '--count', $Rev, '--not') + $not)
+    $r = Invoke-TeardownGit -Directory $Directory -Raw -Arguments (@('rev-list', $Rev, '--not') + $not)
     if (-not $r.ok) { return $null }
-    $n = 0
-    if (-not [int]::TryParse($r.text, [ref]$n)) { return $null }
-    $n
+    $list = [System.Collections.Generic.List[object]]::new()
+    foreach ($line in ($r.text -split "`n")) {
+        $id = $line.Trim()
+        if (-not $id) { continue }
+        if ($id -notmatch '^[0-9a-f]{40,64}$') { return $null }
+        $list.Add($id)
+    }
+    return , $list
+}
+
+# The branch a base names that its content can be looked for in, by step 2's rule, or $null where
+# it names none: `origin/<b>` is origin's own copy of <b>, fetched first, where the repository has
+# an origin; otherwise the local branch, which is current as it stands.
+function Resolve-ContentBase {
+    param([Parameter(Mandatory)][string]$Directory, [string]$Base = '')
+
+    if (-not $Base -or $Base -match '^[0-9a-fA-F]{4,64}$') { return $null }
+    $branch = $Base -replace '^origin/', ''
+    if ($Base -ne $branch -and
+        (Invoke-TeardownGit -Directory $Directory -Arguments @('remote', 'get-url', 'origin')).ok) {
+        return [pscustomobject]@{ ref = "refs/remotes/origin/$branch"; fetch = $branch }
+    }
+    $ref = "refs/heads/$branch"
+    if (-not (Invoke-TeardownGit -Directory $Directory -Arguments @('rev-parse', '--verify', '--quiet', $ref)).ok) { return $null }
+    [pscustomobject]@{ ref = $ref; fetch = '' }
+}
+
+# Updates origin's copy of one branch from the server, read-only there. '' when it did, otherwise
+# what went wrong. The child runs with git's and the credential manager's prompts turned off, and
+# whatever the transport - a login wanted, an ssh host key or passphrase asked for, a connection
+# that stalls - it is killed once it has run $script:FetchTimeoutSeconds, as Update.psm1's remote
+# read is.
+$script:FetchTimeoutSeconds = 60
+function Update-ContentBase {
+    param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string]$Branch)
+
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $git) { return 'git is not on PATH' }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName               = $git.Source
+    $psi.UseShellExecute        = $false
+    $psi.CreateNoWindow         = $true
+    $psi.RedirectStandardInput  = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError  = $true
+    $psi.Environment['GIT_TERMINAL_PROMPT'] = '0'
+    $psi.Environment['GCM_INTERACTIVE']     = 'never'
+    foreach ($a in @('-C', $Directory, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin',
+                     "+refs/heads/$($Branch):refs/remotes/origin/$Branch")) {
+        $psi.ArgumentList.Add($a)
+    }
+    try { $p = [System.Diagnostics.Process]::Start($psi) } catch { return $_.Exception.Message }
+    try {
+        $p.StandardInput.Close()
+        # Both streams are read before the wait, so a full pipe cannot hold the child up.
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($script:FetchTimeoutSeconds * 1000)) {
+            try { $p.Kill($true) } catch { }
+            return "origin did not answer within $($script:FetchTimeoutSeconds) seconds"
+        }
+        $null = [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($outTask, $errTask), 5000)
+        if ($p.ExitCode -eq 0) { return '' }
+        $err = if ($errTask.IsCompletedSuccessfully) { ("$($errTask.Result)" -replace '\s+', ' ').Trim() } else { '' }
+        if ($err) { return $err }
+        "exit $($p.ExitCode)"
+    } finally { $p.Dispose() }
+}
+
+# git's NUL-separated list of path names, as a set. $null where git could not answer.
+function Get-TeardownPathSet {
+    param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string[]]$Arguments)
+
+    $r = Invoke-TeardownGit -Directory $Directory -Raw -Arguments $Arguments
+    if (-not $r.ok) { return $null }
+    $set = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($p in ($r.text -split "`0")) {
+        $name = $p.Trim("`n")
+        if ($name) { $null = $set.Add($name) }
+    }
+    , $set
+}
+
+# How many commits reachable from $Rev are not yet safe by step 2's test, judged by hash first and
+# then by content, as the header owns.
+#
+#   .count  the number, or $null where it could not be read
+#   .why    where .count is $null, what could not be read, or '' where git said nothing more
+#
+# $Fetched holds the bases already fetched in this cleanup, so one cleanup fetches each once; every
+# caller passes the one set Invoke-CopyTeardown makes.
+function Get-UnlandedCount {
+    param(
+        [Parameter(Mandatory)][string]$Directory,
+        [Parameter(Mandatory)][string]$Rev,
+        [string]$Base = '',
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.HashSet[string]]$Fetched
+    )
+
+    $say = { param($count, $why) [pscustomobject]@{ count = $count; why = $why } }
+    $unsafe = Get-UnsafeCommits -Directory $Directory -Rev $Rev -Base $Base
+    if ($null -eq $unsafe) { return & $say $null '' }
+    if ($unsafe.Count -eq 0) { return & $say 0 '' }
+
+    $target = Resolve-ContentBase -Directory $Directory -Base $Base
+    if ($null -eq $target) { return & $say $unsafe.Count '' }
+    $unread = { param($what) & $say $null "its base $Base $what - whether its commits already landed is unread" }
+    if ($target.fetch) {
+        if (-not $Fetched.Contains($Base)) {
+            $err = Update-ContentBase -Directory $Directory -Branch $target.fetch
+            if ($err) { return & $unread "could not be fetched ($err)" }
+            $null = $Fetched.Add($Base)
+        }
+        # The fetch may have brought the very commits in by hash.
+        $unsafe = Get-UnsafeCommits -Directory $Directory -Rev $Rev -Base $Base
+        if ($null -eq $unsafe) { return & $say $null '' }
+        if ($unsafe.Count -eq 0) { return & $say 0 '' }
+    }
+    $ref = $target.ref
+    if (-not (Invoke-TeardownGit -Directory $Directory -Arguments @('rev-parse', '--verify', '--quiet', "$ref^{commit}")).ok) {
+        return & $unread 'could not be read'
+    }
+
+    # A commit whose patch git finds already applied in the base, whatever its hash.
+    $cherry = Invoke-TeardownGit -Directory $Directory -Raw -Arguments @('cherry', $ref, $Rev)
+    if (-not $cherry.ok) { return & $unread "could not be compared by patch (exit $($cherry.code))" }
+    $applied = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($line in ($cherry.text -split "`n")) {
+        $l = $line.Trim()
+        if (-not $l) { continue }
+        if ($l -notmatch '^([+-]) ([0-9a-f]{40,64})$') { return & $unread 'was compared by patch in a shape this cannot read' }
+        if ($Matches[1] -eq '-') { $null = $applied.Add($Matches[2]) }
+    }
+
+    # Every path that differs between the base and the copy's own tip. A commit whose own paths are
+    # none of them holds nothing the base lacks - the squash-merged case, where no patch matches.
+    $differs = Get-TeardownPathSet -Directory $Directory -Arguments @('diff', '--name-only', '-z', '--no-renames', $ref, $Rev)
+    if ($null -eq $differs) { return & $unread 'could not be compared with it' }
+    $unlanded = 0
+    foreach ($c in $unsafe) {
+        if ($applied.Contains($c)) { continue }
+        $paths = Get-TeardownPathSet -Directory $Directory -Arguments @(
+            'show', '--format=', '--name-only', '-z', '--no-renames', '--diff-merges=first-parent', $c)
+        if ($null -eq $paths) { return & $unread "could not be compared with commit $c" }
+        # A commit that touches no path holds nothing to find, so nothing vouches for it.
+        if ($paths.Count -eq 0) { $unlanded++; continue }
+        foreach ($p in $paths) {
+            if ($differs.Contains($p)) { $unlanded++; break }
+        }
+    }
+    & $say $unlanded ''
 }
 
 # Whether the settings file dispatch writes into every copy reads as a change, and if so whether
@@ -258,7 +416,11 @@ function Restore-DispatchSettings {
 #   .why       '' when it may, otherwise the reason it is kept
 #   .settings  Get-DispatchSettingsEdit's .edit, for step 6
 function Get-CopyRefusal {
-    param([Parameter(Mandatory)][string]$CopyPath, [string]$Base = '')
+    param(
+        [Parameter(Mandatory)][string]$CopyPath,
+        [string]$Base = '',
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.HashSet[string]]$Fetched
+    )
 
     $say = { param($why, $settings) [pscustomobject]@{ why = $why; settings = $settings } }
     $settings = Get-DispatchSettingsEdit -CopyPath $CopyPath
@@ -275,20 +437,26 @@ function Get-CopyRefusal {
         $n = @($status.text -split "`n" | Where-Object { $_.Trim() }).Count
         return & $say "it has uncommitted changes ($n paths)" ''
     }
-    $unpushed = Get-UnpushedCount -Directory $CopyPath -Rev 'HEAD' -Base $Base
-    if ($null -eq $unpushed) { return & $say 'git could not say whether its commits are on a remote, so it is kept' '' }
-    if ($unpushed -gt 0) { return & $say "$unpushed commits on it are on no remote branch nor merged into its base" '' }
+    $unlanded = Get-UnlandedCount -Directory $CopyPath -Rev 'HEAD' -Base $Base -Fetched $Fetched
+    if ($null -eq $unlanded.count) {
+        if ($unlanded.why) { return & $say "$($unlanded.why), so it is kept" '' }
+        return & $say 'git could not say whether its commits are on a remote, so it is kept' ''
+    }
+    if ($unlanded.count -gt 0) { return & $say "$($unlanded.count) commits on it are on no remote branch nor merged into its base" '' }
     & $say '' $settings.edit
 }
 
 # Whether a folder git no longer lists may be deleted, by the rule this module's header owns.
 function Test-UnlistedCopyRemovable {
-    param([string]$CopyPath, [string]$RepoPath, [string]$Branch, [string]$Stage, [string]$Base)
+    param(
+        [string]$CopyPath, [string]$RepoPath, [string]$Branch, [string]$Stage, [string]$Base,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.HashSet[string]]$Fetched
+    )
 
     try { $entries = @(Get-ChildItem -LiteralPath $CopyPath -Force -ErrorAction Stop) } catch { return $false }
     if (@($entries | Where-Object { $script:BuildOutput -notcontains $_.Name }).Count -eq 0) { return $true }
     if (-not (Test-CrewStageOver -Stage $Stage) -or -not $Branch) { return $false }
-    0 -eq (Get-UnpushedCount -Directory $RepoPath -Rev "refs/heads/$Branch" -Base $Base)
+    0 -eq (Get-UnlandedCount -Directory $RepoPath -Rev "refs/heads/$Branch" -Base $Base -Fetched $Fetched).count
 }
 
 function Test-KingshandDispatched {
@@ -456,10 +624,11 @@ function Invoke-CopyTeardown {
     $exists = Test-Path -LiteralPath $copy
     $isRegistered = Test-TeardownRegistered -Registered $registered -Path $copy
 
-    # 2. Refuse before touching anything.
+    # 2. Refuse before touching anything. Each base is fetched once in a cleanup, not per check.
+    $fetched = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     $settingsEdit = ''
     if ($exists -and $isRegistered) {
-        $refusal = Get-CopyRefusal -CopyPath $copy -Base $Base
+        $refusal = Get-CopyRefusal -CopyPath $copy -Base $Base -Fetched $fetched
         if ($refusal.why) { & $keep $refusal.why; return & $result $false }
         $settingsEdit = $refusal.settings
     } elseif ($exists) {
@@ -467,7 +636,7 @@ function Invoke-CopyTeardown {
             & $keep 'it holds a repository of its own rather than a worktree, so git cannot vouch for it'
             return & $result $false
         }
-        if (-not (Test-UnlistedCopyRemovable -CopyPath $copy -RepoPath $repo -Branch $Branch -Stage $Stage -Base $Base)) {
+        if (-not (Test-UnlistedCopyRemovable -CopyPath $copy -RepoPath $repo -Branch $Branch -Stage $Stage -Base $Base -Fetched $fetched)) {
             & $keep 'unlisted folder still holds files - check it by hand'
             return & $result $false
         }
@@ -528,11 +697,12 @@ function Invoke-CopyTeardown {
     if ($Branch) {
         $has = Invoke-TeardownGit -Directory $repo -Arguments @('rev-parse', '--verify', '--quiet', "refs/heads/$Branch")
         if ($has.ok) {
-            $unpushed = Get-UnpushedCount -Directory $repo -Rev "refs/heads/$Branch" -Base $Base
-            if ($null -eq $unpushed) {
-                $kept.Add([pscustomobject]@{ what = "branch $Branch"; why = 'git could not say whether its commits are on a remote' })
-            } elseif ($unpushed -gt 0) {
-                $kept.Add([pscustomobject]@{ what = "branch $Branch"; why = "$unpushed commits on it are on no remote branch nor merged into its base" })
+            $unlanded = Get-UnlandedCount -Directory $repo -Rev "refs/heads/$Branch" -Base $Base -Fetched $fetched
+            if ($null -eq $unlanded.count) {
+                $why = if ($unlanded.why) { $unlanded.why } else { 'git could not say whether its commits are on a remote' }
+                $kept.Add([pscustomobject]@{ what = "branch $Branch"; why = $why })
+            } elseif ($unlanded.count -gt 0) {
+                $kept.Add([pscustomobject]@{ what = "branch $Branch"; why = "$($unlanded.count) commits on it are on no remote branch nor merged into its base" })
             } else {
                 $del = Invoke-TeardownGit -Directory $repo -Arguments @('branch', '-D', $Branch)
                 if ($del.ok) { $removed.Add("branch $Branch") }
