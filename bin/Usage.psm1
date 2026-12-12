@@ -45,6 +45,11 @@ Set-StrictMode -Version Latest
 # Nested import WITHOUT -Force - `statute`'s style rules own why. Paths.psm1 is where the Claude Code
 # binary and the installation root are resolved, and the probe and the gate file need one each.
 Import-Module (Join-Path $PSScriptRoot 'Paths.psm1')
+# Herdr.psm1 for Get-HerdrLiveness, the one liveness reader for a caller that decides, and the agent
+# name a crew record is joined on; Crew.psm1 for Test-CrewStageOver, which owns which stages are over.
+# The pulse decides what it calls running, so it reads both rather than a display's collapsed view.
+Import-Module (Join-Path $PSScriptRoot 'Herdr.psm1')
+Import-Module (Join-Path $PSScriptRoot 'Crew.psm1')
 
 # THE KING'S CADENCE, 2026-10-22, owned here and taken from Get-UsageReadIntervalMinutes by both the
 # pulse and night's watch: a reading every five minutes, every two once a reading is at or above 85
@@ -1079,11 +1084,33 @@ function Get-UsageWindow {
 }
 
 # What the fleet is doing, taken from the readers that already join intent to liveness rather than
-# from a second inventory of this module's own. Get-CrewStatus.ps1 owns that join; this is only the
-# seam that lets the pulse be exercised without a herdr server.
+# from a second inventory of this module's own. Get-CrewStatus.ps1 owns the join to the record; this
+# is the seam that lets the pulse be exercised without a herdr server.
+#
+# `live` ON EACH ROW IS RESTAMPED FROM -Liveness, the answer Get-HerdrLiveness gave this tick, and
+# never left as the crew reader's own. That reader is a display: it reads herdr through the collapsed
+# Get-HerdrAgents, where an agent list that could not be read looks exactly like an empty one, so on
+# its word a failed read is a fleet with nothing running. The pulse decides on the answer, so the
+# reader that keeps "could not ask" apart from "nobody is there" is the one that says who is live -
+# and a liveness that was not read is refused here rather than joined, because there is nothing to
+# join a row to.
 function Get-UsageFleet {
     [CmdletBinding()]
-    param([string]$CrewStatePath = '')
+    param(
+        [string]$CrewStatePath = '',
+        [Parameter(Mandatory)]$Liveness
+    )
+
+    if ("$(Get-JsonField $Liveness 'state')" -notin @('live', 'none')) {
+        throw ("The fleet cannot be joined to a liveness that was not read: herdr answered " +
+               "'$(Get-JsonField $Liveness 'state')' ($(Get-JsonField $Liveness 'evidence')).")
+    }
+    # Assigned before it is looped: Get-JsonField hands a list back whole, as one item.
+    $listed = Get-JsonField $Liveness 'workers'
+    $names = @(foreach ($a in @($listed)) {
+        $n = "$(Get-JsonField $a 'name')"
+        if ($n) { $n }
+    })
 
     # INVOKED IN A CHILD SCOPE WITH STRICT MODE OFF, the same way bin\Get-SurveySnapshot.ps1 calls
     # this very script and for the same reason. A script run with `&` inherits the caller's strict
@@ -1100,7 +1127,58 @@ function Get-UsageFleet {
     } else {
         $rows = & { Set-StrictMode -Off; & $script }
     }
+
+    foreach ($row in $rows) {
+        # An id herdr can never have been told cannot be live, the same answer the crew reader gives.
+        $herdrName = $null
+        try { $herdrName = ConvertTo-HerdrAgentName -Name "$(Get-JsonField $row 'id')" } catch { }
+        $row.live = [bool]($herdrName -and $herdrName -in $names)
+    }
     return , $rows
+}
+
+# WHO IS RUNNING RIGHT NOW: a crew record whose helper the liveness reader lists, and whose stage is
+# not over. Both, because each catches what the other cannot.
+#
+#   .known     $false where liveness could not be read - then nobody is named and nothing is counted
+#   .workers   the running rows, empty whenever .known is $false
+#   .why       what could not be read, in a few words, and empty when .known is $true
+#
+# LIVE, NEVER A STAGE. A stage is what was intended, written once and never taken back, so a record
+# reading `implementing` for a helper that died says nothing about now. Liveness alone decides.
+#
+# AND NOT OVER, because live is not running either. A helper whose work has merged, been reported or
+# failed stays listed by herdr until its cleanup closes it - minutes or hours later - and counting it
+# printed "8 running" with one helper working. Test-CrewStageOver owns which stages are over.
+#
+# UNKNOWN IS NEVER A COUNT. Where liveness could not be read the answer is that nobody can say how
+# many are running - not zero, which would be the display reader's collapse all over again, and not
+# the last count, which is a figure from another moment. Nothing is read from the record then either.
+function Get-UsageRunning {
+    [CmdletBinding()]
+    param([string]$CrewStatePath = '')
+
+    $liveness = Get-HerdrLiveness
+    $state = "$(Get-JsonField $liveness 'state')"
+    if ($state -eq 'none') {
+        return [pscustomobject]@{ known = $true; workers = @(); why = '' }
+    }
+    if ($state -ne 'live') {
+        $why = switch ("$(Get-JsonField $liveness 'read')") {
+            'herdr'  { 'herdr was not found' }
+            'server' { "herdr's server could not be read" }
+            'agents' { "herdr's agent list could not be read" }
+            default  { 'liveness could not be read' }
+        }
+        return [pscustomobject]@{ known = $false; workers = @(); why = $why }
+    }
+
+    $fleet = Get-UsageFleet -CrewStatePath $CrewStatePath -Liveness $liveness
+    $running = @($fleet | Where-Object {
+        $true -eq (Get-JsonField $_ 'live') -and
+        -not (Test-CrewStageOver -Stage "$(Get-JsonField $_ 'stage')")
+    })
+    [pscustomobject]@{ known = $true; workers = $running; why = '' }
 }
 
 # What one live worker is doing, in the King's own words rather than in a stage label.
@@ -1108,7 +1186,9 @@ function Get-UsageFleet {
 # The map is a closed set, which is the whole reason the phrase comes from the stage and not from
 # the worker's screen: a pane title is free text a person never wrote to a schema, and reading a
 # phase out of it is the open-ended scan standing criterion 12 forbids. A stage this does not
-# recognise says so for that worker rather than being guessed at or quietly dropped.
+# recognise says so for that worker rather than being guessed at or quietly dropped. The pulse never
+# asks it about work that is over - Get-UsageRunning leaves that out - so `merged`, `stopped after a
+# failure` and `findings delivered` are for a caller that asks about one worker directly.
 function Get-WorkerPhrase {
     [CmdletBinding()]
     param($Worker)
@@ -1200,7 +1280,10 @@ function Format-UsagePulse {
     param(
         # $null where nothing was read, because nothing was running.
         [Parameter(Mandatory)][AllowNull()]$Reading,
-        [Parameter(Mandatory)][AllowEmptyCollection()][array]$Live
+        [Parameter(Mandatory)][AllowEmptyCollection()][array]$Live,
+        # What could not be read where nobody can say how many are running, and then the line says
+        # that instead of a count. Empty - every tick whose liveness was read - leaves -Live to say it.
+        [string]$RunningUnknown = ''
     )
 
     # What the number is about, in the few words a one-line pulse has room for: which window, and
@@ -1243,6 +1326,9 @@ function Format-UsagePulse {
         'usage unknown'
     }
 
+    if ($RunningUnknown) {
+        return ("$head - running count unknown: $RunningUnknown" -replace '[\r\n]+', ' ').Trim()
+    }
     if ($Live.Count -eq 0) { return "$head - nothing running" }
 
     $named = @($Live | Select-Object -First $script:PulseNameLimit | ForEach-Object {
@@ -1267,13 +1353,15 @@ function Format-UsageStillOn {
     param(
         [Parameter(Mandatory)][datetimeoffset]$Since,
         [Parameter(Mandatory)][datetimeoffset]$Now,
-        [Parameter(Mandatory)][int]$Running
+        # $null where liveness could not be read, which is said as unknown and never as a number.
+        [Parameter(Mandatory)][AllowNull()][Nullable[int]]$Running
     )
 
     $local = $Since.ToLocalTime()
     $when  = $local.ToString('HH:mm')
     if ($local.Date -ne $Now.ToLocalTime().Date) { $when += ' on ' + $local.ToString('ddd d MMM') }
-    $fleet = if ($Running -gt 0) { "$Running running" } else { 'nothing running' }
+    $fleet = if ($null -eq $Running) { 'running count unknown' }
+             elseif ($Running -gt 0) { "$Running running" } else { 'nothing running' }
     "still on, nothing new since $when - $fleet"
 }
 
@@ -1305,13 +1393,16 @@ function Get-UsagePulse {
     [CmdletBinding()]
     param([string]$CrewStatePath = '')
 
-    $fleet   = Get-UsageFleet -CrewStatePath $CrewStatePath
-    $live    = @($fleet | Where-Object { $true -eq (Get-JsonField $_ 'live') })
+    # Get-UsageRunning owns what counts as running - live by the liveness reader and not over.
+    $running = Get-UsageRunning -CrewStatePath $CrewStatePath
+    $live    = @($running.workers)
+    $unknown = if ($running.known) { '' } else { "$($running.why)" }
 
     # NO READING WHILE NOTHING RUNS - the King's word, 2026-10-22. The number barely moves with no
     # worker spending it, so a read then costs a turn for nothing; the first dispatch takes its own
-    # fresh reading before it starts, which is what keeps the refusal near the limit armed.
-    $reading = if ($live.Count -gt 0) { Get-UsageWindow } else { $null }
+    # fresh reading before it starts, which is what keeps the refusal near the limit armed. A count
+    # that could not be read is not nothing running, so it is read then - a worker may be spending.
+    $reading = if ($live.Count -gt 0 -or $unknown) { Get-UsageWindow } else { $null }
     $script:LastPulseReading = $reading
 
     # The band, so a percentage that ticks from 61 to 62 does not speak while one that crosses 70
@@ -1342,6 +1433,8 @@ function Get-UsagePulse {
     # week the next, is a different fact about what is about to run out.
     $band  = "$band/$window"
     $shape = (@($live | ForEach-Object { "$(Get-WorkerLabel $_)=$(Get-WorkerPhrase $_)" }) -join '|')
+    # Losing the count is a change worth one line, the same way losing the number is.
+    if ($unknown) { $shape = "unknown:$unknown" }
 
     # A CHANGE OF ACCOUNT VOIDS THE COMPARISON RATHER THAN PASSING IT. The reading follows whichever
     # account is active, so two ticks either side of a switch are percentages of two different pools
@@ -1354,10 +1447,11 @@ function Get-UsagePulse {
         if (($now - $spoken.saidAt).TotalMinutes -lt $script:PulseQuietMinutes) { return }
         # The quiet hour's clock, and only that. The baseline above stays the last real line's.
         $spoken.saidAt = $now
-        return Format-UsageStillOn -Since $spoken.at -Now $now -Running $live.Count
+        $count = if ($unknown) { $null } else { $live.Count }
+        return Format-UsageStillOn -Since $spoken.at -Now $now -Running $count
     }
 
-    $line = Format-UsagePulse -Reading $reading -Live $live
+    $line = Format-UsagePulse -Reading $reading -Live $live -RunningUnknown $unknown
     $script:LastSpoken = @{
         band    = $band
         shape   = $shape

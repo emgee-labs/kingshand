@@ -71,6 +71,14 @@ nothing has changed.
 `usage not read while nothing runs - nothing running`. The number barely moves with nothing
 spending it, and the first dispatch takes its own fresh reading before it starts.
 
+**Running means a helper live right now, never a stage in the record.** A worker is counted and
+named only while the liveness reader lists its helper and its work is not over. Work merged,
+reported or failed is left out even while its helper waits for cleanup - counting it once printed
+`8 running` with one helper working - and so is a record still saying it is working for a helper
+that is gone. **Where liveness cannot be read the line says `running count unknown` and what could
+not be read**, never a number and never `nothing running`, and it takes a reading, because a helper
+may be spending. `Get-UsageRunning` in `bin\Usage.psm1` owns the join.
+
 ## The still-on line
 
 <!-- rule:vigil/still-on-line -->
@@ -82,9 +90,9 @@ still on, nothing new since 14:05 - 2 running
 ```
 
 It names the local time of the last real line - with the day, where that was not today - and how
-many workers are running, or `nothing running`. A pulse that has died and a pulse with nothing to
-say both print nothing, and the King read that silence as breakage three times; one line an hour is
-what tells them apart. So **a silent interval under an hour is the pulse working, and an hour with
+many workers are running, `nothing running`, or `running count unknown`. A pulse that has died
+and a pulse with nothing to say both print nothing, and the King read that silence as breakage
+three times; one line an hour is what tells them apart. So **a silent interval under an hour is the pulse working, and an hour with
 no line at all is a pulse that has stopped** - re-arm it as `## Arming it` says.
 
 A still-on line is not a change. It moves only the quiet hour's clock, never what the pulse compares

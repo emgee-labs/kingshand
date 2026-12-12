@@ -5437,6 +5437,23 @@ Describe 'the skills are project-local and nothing reaches into the user profile
                 -Phrase 'It takes no reading of its own'
         }
 
+        # Merged and reported work whose helper still awaited cleanup was counted as running, and a
+        # failed liveness read would have read as nothing running. Usage.Tests.ps1 drives both through
+        # the code; these pin the rule.
+        It 'says running means live right now, and that an unreadable count is unknown' {
+            $v = Get-DocText (Join-Path $script:Root '.claude\skills\vigil\SKILL.md')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase '**Running means a helper live right now, never a stage in the record.**'
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('Work merged, reported or failed is left out even while its helper waits ' +
+                         'for cleanup')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('**Where liveness cannot be read the line says `running count unknown` and ' +
+                         'what could not be read**, never a number and never `nothing running`')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase 'many workers are running, `nothing running`, or `running count unknown`'
+        }
+
         It 'says in CLAUDE.md that silence means a working pulse only for under an hour' {
             $r = Get-HandSection 'Recovery'
             Assert-Phrase -Text $r -Where 'CLAUDE.md recovery' `

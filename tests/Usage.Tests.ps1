@@ -48,6 +48,14 @@ BeforeAll {
         }
     }
 
+    # What Get-HerdrLiveness answers, in its own shape. A case that hands the pulse a fleet mocks the
+    # liveness read as live, so the fleet rows' own `live` flags are what decide; the cases about
+    # liveness itself pass a state of their own.
+    function New-LivenessAnswer {
+        param([string]$State = 'live', [string]$Read = '', [string]$Evidence = '')
+        [pscustomobject]@{ state = $State; workers = @(); read = $Read; evidence = $Evidence }
+    }
+
     # The probe's stdout in the shape measured on this machine: an init line, the event, a result.
     # Fractions, not percentages - 0.08 is eight percent - and epoch seconds for the resets.
     #
@@ -405,6 +413,7 @@ Describe 'Get-UsageWindow answers, or says plainly that it cannot' {
         It 'says the usage is unknown in the pulse rather than any number' {
             Mock -ModuleName Usage Invoke-UsageProbe { New-ProbeOk (New-ProbeOutput -NoEvent) }
             Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
+            Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
             InModuleScope Usage { $script:LastSpoken = $null }
 
             Get-UsagePulse | Should -Be 'usage unknown - 1 running: kh working'
@@ -992,6 +1001,7 @@ Describe 'The pulse is one line, and it says nothing when nothing has changed' {
         }
         # One worker running by default, because the pulse reads nothing while nothing runs.
         Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
 
         # The baseline the pulse compares against is one variable inside the module, living for the
         # life of the process - so each case starts from a pulse that has never spoken, the way a
@@ -1172,11 +1182,12 @@ Describe 'The pulse is one line, and it says nothing when nothing has changed' {
         Get-UsagePulse | Should -BeLike '*kh running checks*'
     }
 
-    # A finished review is over, so the pulse must never put it to the King as his to answer.
-    It 'says a reported worker delivered its findings, never that it waits on the King' {
+    # A finished review is over, so the pulse must never put it to the King as his to answer - nor
+    # as running, which is what it said while its helper waited for cleanup.
+    It 'leaves a reported worker out, never saying it waits on the King or is running' {
         Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh' -Stage 'reported') }
         $line = Get-UsagePulse
-        $line | Should -Be '62% session - 1 running: kh findings delivered'
+        $line | Should -Be 'usage not read while nothing runs - nothing running'
         $line | Should -Not -BeLike '*waiting on you*'
     }
 
@@ -1304,6 +1315,7 @@ Describe 'A quiet pulse says it is still on once an hour, and only then' {
                                detail = 'x'; resetsAt = ''; window = 'five_hour'; takenAt = 'now' }
         }
         Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
         InModuleScope Usage { $script:LastSpoken = $null }
         # Midday local time, so an hour or two either side never crosses a local midnight.
         $script:Start = [datetimeoffset]::new([datetime]::new(2026, 12, 13, 12, 0, 0),
@@ -1419,6 +1431,7 @@ Describe 'The pulse shows both account windows on one line' {
     BeforeEach {
         Mock -ModuleName Usage Get-ActiveAccountName { 'office' }
         Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
         InModuleScope Usage { $script:LastSpoken = $null }
     }
 
@@ -1532,6 +1545,8 @@ Describe 'The pulse takes the fleet from the reader that already joins intent to
                                resetsAt = ''; window = 'five_hour'; takenAt = 'now' }
         }
         InModuleScope Usage { $script:LastSpoken = $null }
+        # Live, so the crew reader is reached at all; liveness with nobody there never reads it.
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
         $dir = New-TempFixtureDir
         $crew = Join-Path $dir 'crew.json'
         '{ "workers": {} }' | Set-Content -LiteralPath $crew -Encoding utf8
@@ -1574,7 +1589,7 @@ Describe 'The pulse takes the fleet from the reader that already joins intent to
             $env:PATH = $shim + [IO.Path]::PathSeparator + $savedPath
             $env:KINGSHAND_TEST_USAGE_HERDR = $reply
 
-            $fleet = Get-UsageFleet -CrewStatePath $crew
+            $fleet = Get-UsageFleet -CrewStatePath $crew -Liveness (New-LivenessAnswer)
             $fleet -is [System.Collections.Generic.List[object]] | Should -BeTrue
             $fleet.Count | Should -Be $n
         } finally {
@@ -1589,6 +1604,7 @@ Describe 'The pulse takes the fleet from the reader that already joins intent to
                                resetsAt = ''; window = 'five_hour'; takenAt = 'now' }
         }
         InModuleScope Usage { $script:LastSpoken = $null }
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
 
         $shim = New-TempFixtureDir -Prefix 'herdr-shim-'
         Import-Module (Join-Path $PSScriptRoot 'TestExecutable.psm1') -Force
@@ -1610,12 +1626,233 @@ Describe 'The pulse takes the fleet from the reader that already joins intent to
             $env:PATH = $shim + [IO.Path]::PathSeparator + $savedPath
             $env:KINGSHAND_TEST_USAGE_HERDR = $reply
 
-            { Get-UsageFleet -CrewStatePath $crew } | Should -Not -Throw
+            { Get-UsageFleet -CrewStatePath $crew -Liveness (New-LivenessAnswer) } | Should -Not -Throw
             Get-UsagePulse -CrewStatePath $crew | Should -Be 'usage not read while nothing runs - nothing running'
         } finally {
             $env:PATH = $savedPath
             $env:KINGSHAND_TEST_USAGE_HERDR = $savedVar
         }
+    }
+}
+
+# "8 RUNNING" WITH ONE HELPER LIVE. Driven end to end through the real crew reader, the real liveness
+# reader and the real herdr module, with herdr a shim on PATH, so what is counted is what the
+# background job counts. The fleet is the shape that printed it: work already merged or reported
+# whose helper herdr still lists because its cleanup has not run yet, work cleaned up and gone, a
+# record still saying `implementing` for a helper that is not there, and one helper still working.
+#
+# Before the fix this fleet printed "3 running: kh-done findings delivered, kh-live working, kh-done
+# merged" - the pulse counted every crew record herdr still listed, whatever its stage.
+Describe 'The pulse counts as running only helpers that are live and whose work is not over' {
+    BeforeAll {
+        $script:LvDir = New-TempFixtureDir -Prefix 'herdr-live-shim-'
+        Import-Module (Join-Path $PSScriptRoot 'TestExecutable.psm1') -Force
+        $null = New-TestExecutable -Path (Join-Path $script:LvDir 'herdr') -Cmd @(
+            'set d=%KINGSHAND_TEST_USAGE_HERDR_DIR%',
+            'if /I "%~1"=="status" goto status',
+            'if /I "%~2"=="get" goto agentget',
+            'if /I "%~2"=="read" goto agentread',
+            'type "%d%\list.json"',
+            'goto :eof',
+            ':status',
+            'type "%d%\status.json"',
+            'goto :eof',
+            ':agentget',
+            'if exist "%d%\get-%~3.json" type "%d%\get-%~3.json"',
+            'goto :eof',
+            ':agentread',
+            'if exist "%d%\screen-%~3.txt" type "%d%\screen-%~3.txt"'
+        ) -Sh @(
+            'd="$KINGSHAND_TEST_USAGE_HERDR_DIR"',
+            'case "$1 $2" in',
+            '  "status "*|status*) cat "$d/status.json" ;;',
+            '  "agent get") [ -f "$d/get-$3.json" ] && cat "$d/get-$3.json" ;;',
+            '  "agent read") [ -f "$d/screen-$3.txt" ] && cat "$d/screen-$3.txt" ;;',
+            '  *) cat "$d/list.json" ;;',
+            'esac'
+        )
+        '{ "server": { "running": true, "status": "running" } }' |
+            Set-Content -LiteralPath (Join-Path $script:LvDir 'status.json') -Encoding utf8
+
+        function Set-ShimAgents {
+            param([string[]]$Names)
+            $agents = @(foreach ($n in $Names) { @{ name = $n; agent_status = 'idle'; title = '' } })
+            @{ id = 'cli:agent:list'; result = @{ agents = $agents } } | ConvertTo-Json -Depth 8 |
+                Set-Content -LiteralPath (Join-Path $script:LvDir 'list.json') -Encoding utf8
+            foreach ($a in $agents) {
+                @{ id = 'cli:agent:get'; result = @{ agent = $a } } | ConvertTo-Json -Depth 8 |
+                    Set-Content -LiteralPath (Join-Path $script:LvDir "get-$($a.name).json") -Encoding utf8
+                Set-Content -LiteralPath (Join-Path $script:LvDir "screen-$($a.name).txt") `
+                    -Value '> Done.' -Encoding utf8
+            }
+        }
+
+        $script:LvCrew = Join-Path (New-TempFixtureDir) 'crew.json'
+        @{ workers = @{
+            'kh-done'        = @{ ticket = 'kh-done'; repo = 'kingshand'; stage = 'landed' }
+            'kh-done-review' = @{ ticket = 'kh-done'; repo = 'kingshand'; stage = 'reported' }
+            'kh-gone'        = @{ ticket = 'kh-gone'; repo = 'kingshand'; stage = 'landed'
+                                  torn_down_at = '2026-12-12T19:32:49Z' }
+            'kh-dead'        = @{ ticket = 'kh-dead'; repo = 'kingshand'; stage = 'implementing' }
+            'kh-live'        = @{ ticket = 'kh-live'; repo = 'kingshand'; stage = 'implementing' }
+        } } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:LvCrew -Encoding utf8
+
+        function Set-ShimServer {
+            param([bool]$Running = $true)
+            $word = if ($Running) { 'running' } else { 'stopped' }
+            @{ server = @{ running = $Running; status = $word } } | ConvertTo-Json -Depth 4 |
+                Set-Content -LiteralPath (Join-Path $script:LvDir 'status.json') -Encoding utf8
+        }
+    }
+
+    BeforeEach {
+        Mock -ModuleName Usage Get-UsageWindow {
+            [pscustomobject]@{ status = 'has-usage'; signal = 's'; percent = 63; detail = 'x'
+                               resetsAt = ''; window = 'five_hour'; takenAt = 'now' }
+        }
+        InModuleScope Usage { $script:LastSpoken = $null }
+        Set-ShimServer -Running $true
+        $script:LvSavedPath = $env:PATH
+        $env:PATH = $script:LvDir + [IO.Path]::PathSeparator + $env:PATH
+        $env:KINGSHAND_TEST_USAGE_HERDR_DIR = $script:LvDir
+    }
+
+    AfterEach {
+        $env:PATH = $script:LvSavedPath
+        Remove-Item Env:\KINGSHAND_TEST_USAGE_HERDR_DIR -ErrorAction SilentlyContinue
+    }
+
+    It 'leaves out merged and reported work whose helper is still listed, and cleaned-up work' {
+        Set-ShimAgents @('kh-done', 'kh-done-review', 'kh-live')
+        $line = Get-UsagePulse -CrewStatePath $script:LvCrew
+        $line | Should -Be '63% session - 1 running: kh-live working'
+        $line | Should -Not -BeLike '*merged*'
+        $line | Should -Not -BeLike '*findings delivered*'
+    }
+
+    # The join key: herdr knows `T-77` only by its normalised name, which carries a hash suffix.
+    It 'finds a helper under the name herdr knows it by' {
+        $crew = Join-Path (New-TempFixtureDir) 'crew.json'
+        @{ workers = @{ 'T-77' = @{ ticket = 'T-77'; repo = 'acme-api'; stage = 'implementing' } } } |
+            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $crew -Encoding utf8
+        Import-Module (Join-Path $PSScriptRoot '..\bin\Herdr.psm1')
+        Set-ShimAgents @(ConvertTo-HerdrAgentName -Name 'T-77')
+        Get-UsagePulse -CrewStatePath $crew | Should -Be '63% session - 1 running: T-77 working'
+    }
+
+    It 'never counts a record whose stage says working when its helper is not listed' {
+        Set-ShimAgents @('kh-live')
+        Get-UsagePulse -CrewStatePath $script:LvCrew | Should -Not -BeLike '*kh-dead*'
+    }
+
+    It 'counts nothing, and reads nothing, when herdr says its server is stopped' {
+        Set-ShimServer -Running $false
+        Set-ShimAgents @('kh-live')
+        Mock -ModuleName Usage Get-UsageWindow { throw 'must not be read while nothing runs' }
+        Get-UsagePulse -CrewStatePath $script:LvCrew |
+            Should -Be 'usage not read while nothing runs - nothing running'
+        Should -Invoke -ModuleName Usage Get-UsageWindow -Times 0 -Exactly
+    }
+
+    # CRITERION 7, forced: herdr answers its agent list with an error. The display reader would read
+    # that as no agents and the pulse would say nothing is running; the count is unknown instead.
+    It 'says the count is unknown, never a number or nothing, when the agent list cannot be read' {
+        @{ id = 'cli:agent:list'; error = @{ code = 'internal'; message = 'the list failed' } } |
+            ConvertTo-Json -Depth 4 |
+            Set-Content -LiteralPath (Join-Path $script:LvDir 'list.json') -Encoding utf8
+        $line = Get-UsagePulse -CrewStatePath $script:LvCrew
+        $line | Should -Be "63% session - running count unknown: herdr's agent list could not be read"
+        $line | Should -Not -BeLike '*nothing running*'
+        $line | Should -Not -Match '\d+ running'
+    }
+}
+
+# The liveness reader's three answers, through the pulse, with the reader itself mocked so each
+# failure is forced one at a time. Get-HerdrLiveness's own tests own how each answer is reached.
+Describe 'The running count comes from the liveness reader, and unknown is never a count' {
+    BeforeEach {
+        Mock -ModuleName Usage Get-UsageWindow {
+            [pscustomobject]@{ status = 'has-usage'; signal = 's'; percent = 62; detail = 'x'
+                               resetsAt = ''; window = 'five_hour'; takenAt = 'now' }
+        }
+        Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+        InModuleScope Usage { $script:LastSpoken = $null }
+        $script:Start = [datetimeoffset]::new([datetime]::new(2026, 12, 13, 12, 0, 0),
+                            [System.TimeZoneInfo]::Local.GetUtcOffset([datetime]::new(2026, 12, 13, 12, 0, 0)))
+        $script:Clock = $script:Start
+        Mock -ModuleName Usage Get-UsageNow { $script:Clock }
+    }
+
+    It 'says <why> and names nobody when the <read> read fails' -TestCases @(
+        @{ read = 'herdr';  why = 'herdr was not found' }
+        @{ read = 'server'; why = "herdr's server could not be read" }
+        @{ read = 'agents'; why = "herdr's agent list could not be read" }
+    ) {
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer -State 'unknown' -Read $read -Evidence 'forced' }
+        Get-UsagePulse | Should -Be "62% session - running count unknown: $why"
+        Should -Invoke -ModuleName Usage Get-UsageFleet -Times 0 -Exactly
+    }
+
+    It 'still takes a reading while the count is unknown, because a helper may be spending' {
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer -State 'unknown' -Read 'agents' }
+        $null = Get-UsagePulse
+        Should -Invoke -ModuleName Usage Get-UsageWindow -Times 1 -Exactly
+    }
+
+    It 'reads no record and takes no reading when liveness says nobody is there' {
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer -State 'none' }
+        Get-UsagePulse | Should -Be 'usage not read while nothing runs - nothing running'
+        Should -Invoke -ModuleName Usage Get-UsageFleet -Times 0 -Exactly
+        Should -Invoke -ModuleName Usage Get-UsageWindow -Times 0 -Exactly
+    }
+
+    It 'leaves out a live helper whose work is <stage>' -TestCases @(
+        @{ stage = 'landed' }, @{ stage = 'reported' }, @{ stage = 'failed' }
+    ) {
+        Mock -ModuleName Usage Get-UsageFleet {
+            @((New-FleetRow -Ticket 'over' -Stage $stage), (New-FleetRow -Ticket 'kh'))
+        }
+        Get-UsagePulse | Should -Be '62% session - 1 running: kh working'
+    }
+
+    It 'speaks when the count is lost, and again when it comes back' {
+        Get-UsagePulse | Should -Be '62% session - 1 running: kh working'
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer -State 'unknown' -Read 'agents' }
+        Get-UsagePulse | Should -Be "62% session - running count unknown: herdr's agent list could not be read"
+        Get-UsagePulse | Should -BeNullOrEmpty -Because 'still unknown is nothing new'
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+        Get-UsagePulse | Should -Be '62% session - 1 running: kh working'
+    }
+
+    It 'speaks when the live count changes' {
+        Get-UsagePulse | Should -Be '62% session - 1 running: kh working'
+        Mock -ModuleName Usage Get-UsageFleet {
+            @((New-FleetRow -Ticket 'kh'), (New-FleetRow -Ticket 'two'))
+        }
+        Get-UsagePulse | Should -Be '62% session - 2 running: kh working, two working'
+    }
+
+    It 'says the still-on line''s count as unknown, never as a number, while it cannot be read' {
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer -State 'unknown' -Read 'agents' }
+        Get-UsagePulse | Should -Not -BeNullOrEmpty
+        $script:Clock = $script:Start.AddMinutes(60)
+        $local = $script:Start.ToLocalTime().ToString('HH:mm')
+        Get-UsagePulse | Should -Be "still on, nothing new since $local - running count unknown"
+    }
+
+    It 'uses the corrected count in the still-on line' {
+        Mock -ModuleName Usage Get-UsageFleet {
+            @((New-FleetRow -Ticket 'kh'), (New-FleetRow -Ticket 'done' -Stage 'landed'))
+        }
+        Get-UsagePulse | Should -Not -BeNullOrEmpty
+        $script:Clock = $script:Start.AddMinutes(60)
+        Get-UsagePulse | Should -BeLike '* - 1 running'
+    }
+
+    It 'refuses to join the fleet to a liveness that was not read' {
+        { Get-UsageFleet -Liveness (New-LivenessAnswer -State 'unknown' -Evidence 'forced') } |
+            Should -Throw '*not read*forced*'
     }
 }
 
@@ -1626,6 +1863,7 @@ Describe 'The pulse on a timer' {
                                resetsAt = ''; window = 'five_hour'; takenAt = 'now' }
         }
         Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
         InModuleScope Usage { $script:LastSpoken = $null }
     }
 
