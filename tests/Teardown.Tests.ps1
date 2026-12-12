@@ -9,6 +9,7 @@ Set-StrictMode -Version Latest
 BeforeAll {
     Import-Module "$PSScriptRoot\..\bin\Teardown.psm1" -Force
     Import-Module "$PSScriptRoot\..\bin\Crew.psm1" -Force
+    Import-Module "$PSScriptRoot\..\bin\ClaudeWorkspace.psm1" -Force
 
     function Invoke-Git {
         param([string]$Dir, [Parameter(ValueFromRemainingArguments)][string[]]$Rest)
@@ -69,6 +70,56 @@ BeforeAll {
             Save-CrewState -State $s -Path $F.state
         }
         (Resolve-Path $copy).Path
+    }
+
+    # A copy cut from a commit rather than a branch, recorded with that commit as its base - the way
+    # a cold reviewer is dispatched onto the commit under review. It adds nothing of its own unless
+    # -Commit says so.
+    function New-CommitBaseCopy {
+        param($F, [string]$Name, [Parameter(Mandatory)][string]$From, [switch]$Commit)
+        $copy = Join-Path $F.repo ".claude\worktrees\$Name"
+        Invoke-Git $F.repo worktree add -q -b "worktree-$Name" $copy $From | Out-Null
+        if ($Commit) {
+            Set-Content -LiteralPath (Join-Path $copy 'review.txt') -Value $Name
+            Invoke-Git $copy add -A | Out-Null
+            Invoke-Git $copy commit -q -m "review $Name" | Out-Null
+        }
+        $brief = Join-Path $F.data "$Name\brief.md"
+        $null = New-Item -ItemType Directory -Force -Path (Split-Path $brief)
+        Set-Content -LiteralPath $brief -Value 'brief'
+        $s = Import-CrewState -Path $F.state
+        Add-CrewWorker -State $s -WorkerId $Name -Ticket $Name -Kind 'adhoc' -Repo 'acme-api' `
+                       -Worktree $copy -Branch "worktree-$Name" -Brief $brief -Base $From
+        Set-CrewStage -State $s -WorkerId $Name -Stage 'reported'
+        Save-CrewState -State $s -Path $F.state
+        (Resolve-Path $copy).Path
+    }
+
+    # The project tracks .claude/settings.local.json, so the file dispatch writes into every copy
+    # reads as a change to a tracked file.
+    function Add-TrackedSettings {
+        param($F)
+        $dir = Join-Path $F.repo '.claude'
+        $null = New-Item -ItemType Directory -Force -Path $dir
+        Set-Content -LiteralPath (Join-Path $dir 'settings.local.json') -Value '{ "permissions": { "allow": ["Read"] } }'
+        Invoke-Git $F.repo add -f '.claude/settings.local.json' | Out-Null
+        Invoke-Git $F.repo commit -q -m 'track settings' | Out-Null
+        Invoke-Git $F.repo push -q origin main | Out-Null
+    }
+
+    # The project neither tracks nor ignores .claude/settings.local.json: this repository's own
+    # excludes file is pointed at nothing, so no global ignore on the machine running the suite
+    # hides the file dispatch writes.
+    function Clear-Ignores {
+        param($F)
+        Invoke-Git $F.repo config core.excludesFile (Join-Path $F.root 'no-excludes') | Out-Null
+    }
+
+    # The settings file dispatch writes into a copy, through dispatch's own writer.
+    function Set-DispatchSettings {
+        param([string]$Copy)
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $Copy -AdditionalDirectories @('D:\briefs\x')
+        Join-Path $Copy '.claude\settings.local.json'
     }
 
     # The fake herdr: one picture, read by the inventories and changed by the closes and stops.
@@ -453,6 +504,213 @@ Describe 'Remove-WorkerCopy' {
         $r.kept[0].why | Should -Be 'unlisted folder still holds files - check it by hand'
         Test-Path -LiteralPath (Join-Path $copy 'app.ts') | Should -BeTrue
         Invoke-Git $script:F.repo branch --list 'worktree-w-landed-unpushed' | Should -Not -BeNullOrEmpty
+    }
+
+    # A cold reviewer is cut from the commit under review, which is usually the helper's own and on
+    # no remote yet. That commit is the reviewer's base, never its own work.
+    Context 'a copy whose base is a commit id' {
+        It 'removes a reviewer copy cut from a commit on no remote, branch and all, and leaves the helper alone' {
+            $helper = New-WorkerCopy $script:F 'w-helper'
+            $sha = "$(Invoke-Git $helper rev-parse HEAD)".Trim()
+            $copy = New-CommitBaseCopy $script:F 'w-helper-review' -From $sha
+
+            $r = Remove-WorkerCopy -WorkerId 'w-helper-review' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            $r.removed | Should -Contain 'branch worktree-w-helper-review'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+            Test-Path -LiteralPath $helper | Should -BeTrue
+            "$(Invoke-Git $script:F.repo rev-parse 'worktree-w-helper')".Trim() | Should -Be $sha
+        }
+
+        It 'removes a copy cut from a commit id in a repository with no remote at all' {
+            Invoke-Git $script:F.repo remote remove origin | Out-Null
+            $helper = New-WorkerCopy $script:F 'w-noremote'
+            $sha = "$(Invoke-Git $helper rev-parse HEAD)".Trim()
+            $copy = New-CommitBaseCopy $script:F 'w-noremote-review' -From $sha
+
+            $r = Remove-WorkerCopy -WorkerId 'w-noremote-review' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'removes a copy whose base is an abbreviated commit id' {
+            $helper = New-WorkerCopy $script:F 'w-short'
+            $sha = "$(Invoke-Git $helper rev-parse --short HEAD)".Trim()
+            $copy = New-CommitBaseCopy $script:F 'w-short-review' -From $sha
+
+            (Remove-WorkerCopy -WorkerId 'w-short-review' -StatePath $script:F.state).outcome | Should -Be 'removed'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'removes a copy whose base is a local branch in a repository with no remote' {
+            Invoke-Git $script:F.repo remote remove origin | Out-Null
+            $copy = New-CommitBaseCopy $script:F 'w-branch-base' -From 'main'
+
+            (Remove-WorkerCopy -WorkerId 'w-branch-base' -StatePath $script:F.state).outcome | Should -Be 'removed'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'keeps a copy cut from a commit id that adds a commit of its own on no remote, and its branch' {
+            $helper = New-WorkerCopy $script:F 'w-own'
+            $sha = "$(Invoke-Git $helper rev-parse HEAD)".Trim()
+            $copy = New-CommitBaseCopy $script:F 'w-own-review' -From $sha -Commit
+
+            $r = Remove-WorkerCopy -WorkerId 'w-own-review' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -Be '1 commits on it are on no remote branch nor merged into its base'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+            Invoke-Git $script:F.repo branch --list 'worktree-w-own-review' | Should -Not -BeNullOrEmpty
+        }
+
+        It 'never reads a symbolic name like HEAD as a base that vouches for the copy''s own commits' {
+            $copy = New-WorkerCopy $script:F 'w-headbase' -NoRecord
+            $s = Import-CrewState -Path $script:F.state
+            Add-CrewWorker -State $s -WorkerId 'w-headbase' -Ticket 'w-headbase' -Kind 'adhoc' -Repo 'acme-api' `
+                           -Worktree $copy -Branch 'worktree-w-headbase' -Brief 'b' -Base 'HEAD'
+            Save-CrewState -State $s -Path $script:F.state
+
+            $r = Remove-WorkerCopy -WorkerId 'w-headbase' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '1 commits on it*'
+        }
+
+        It 'keeps a copy whose base names no commit, counting only what is on a remote' {
+            $copy = New-WorkerCopy $script:F 'w-badbase' -NoRecord
+            $s = Import-CrewState -Path $script:F.state
+            Add-CrewWorker -State $s -WorkerId 'w-badbase' -Ticket 'w-badbase' -Kind 'adhoc' -Repo 'acme-api' `
+                           -Worktree $copy -Branch 'worktree-w-badbase' -Brief 'b' -Base 'deadbeefdeadbeef'
+            Save-CrewState -State $s -Path $script:F.state
+
+            $r = Remove-WorkerCopy -WorkerId 'w-badbase' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '1 commits on it*'
+        }
+    }
+
+    # Dispatch writes .claude/settings.local.json into every copy. In a project that tracks that
+    # file, dispatch's own write is a change to a tracked file.
+    Context 'the settings file dispatch writes' {
+        It 'restores a tracked settings file dispatch wrote, and removes the copy' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-tracked' -Push
+            $null = Set-DispatchSettings $copy
+
+            $r = Remove-WorkerCopy -WorkerId 'w-tracked' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            $r.removed | Should -Contain 'settings .claude/settings.local.json restored to what the project tracks'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'removes an untracked settings file dispatch wrote where the project does not ignore it' {
+            Clear-Ignores $script:F
+            $copy = New-WorkerCopy $script:F 'w-untracked' -Push
+            $null = Set-DispatchSettings $copy
+
+            $r = Remove-WorkerCopy -WorkerId 'w-untracked' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            $r.removed | Should -Contain 'settings .claude/settings.local.json deleted, as the project does not track it'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'keeps a copy whose worker changed the settings file dispatch wrote, and leaves the file as it is' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-changed' -Push
+            $file = Set-DispatchSettings $copy
+            Add-Content -LiteralPath $file -Value ' '
+            $before = Get-FileHash -LiteralPath $file
+
+            $r = Remove-WorkerCopy -WorkerId 'w-changed' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '*settings.local.json was changed after dispatch wrote it*'
+            (Get-FileHash -LiteralPath $file).Hash | Should -Be $before.Hash
+        }
+
+        It 'keeps a copy whose untracked settings file the worker changed' {
+            Clear-Ignores $script:F
+            $copy = New-WorkerCopy $script:F 'w-changed-untracked' -Push
+            $file = Set-DispatchSettings $copy
+            Set-Content -LiteralPath $file -Value '{}'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-changed-untracked' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '*settings.local.json was changed after dispatch wrote it*'
+            Test-Path -LiteralPath $file | Should -BeTrue
+        }
+
+        It 'keeps a copy whose tracked settings file has no record of what dispatch wrote' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-norecord' -Push
+            Set-Content -LiteralPath (Join-Path $copy '.claude\settings.local.json') -Value '{}'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-norecord' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '*no record says what dispatch wrote*'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+        }
+
+        It 'keeps a copy whose record of what dispatch wrote cannot be read, and says why' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-badrecord' -Push
+            $null = Set-DispatchSettings $copy
+            $record = Get-WorkerSettingsRecordPath -WorktreePath $copy
+            Set-Content -LiteralPath $record.path -Value 'not json'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-badrecord' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '*record of what dispatch wrote*could not be read*'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+        }
+
+        It 'keeps a copy whose worker staged a change to the settings file' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-staged' -Push
+            $null = Set-DispatchSettings $copy
+            Invoke-Git $copy add -f '.claude/settings.local.json' | Out-Null
+
+            $r = Remove-WorkerCopy -WorkerId 'w-staged' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '*settings.local.json*staged*'
+        }
+
+        It 'still keeps a copy with another uncommitted change beside dispatch''s settings file' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-both' -Push
+            $file = Set-DispatchSettings $copy
+            $written = Get-FileHash -LiteralPath $file
+            Set-Content -LiteralPath (Join-Path $copy 'unsaved.txt') -Value 'x'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-both' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -Be 'it has uncommitted changes (1 paths)'
+            (Get-FileHash -LiteralPath $file).Hash | Should -Be $written.Hash -Because 'nothing is touched on a refusal'
+        }
+
+        It 'leaves dispatch''s settings file in place while a worker that will not stop runs under it' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-live' -Push
+            $file = Set-DispatchSettings $copy
+            $written = Get-FileHash -LiteralPath $file
+            Add-FakePane -PaneId 'p12' -Cwd $copy -Workspace 'w12' -Agent 'w-live'
+            $script:Herdr.stopRefuses = $true
+
+            $r = Remove-WorkerCopy -WorkerId 'w-live' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            (Get-FileHash -LiteralPath $file).Hash | Should -Be $written.Hash
+        }
     }
 
     # The one destination this module deletes is a folder directly under a project's

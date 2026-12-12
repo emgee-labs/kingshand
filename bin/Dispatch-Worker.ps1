@@ -1672,7 +1672,8 @@ if ($InCheckout) {
 
     # The two grants that used to be `--permission-mode bypassPermissions --add-dir <briefdir>` on the
     # command line. Written into the WORKTREE, which is a fresh checkout with no .claude of its own -
-    # nothing carries across from the main checkout, because settings.local.json is untracked. The
+    # nothing carries across from the main checkout, because settings.local.json is usually untracked
+    # - where a project tracks it, ClaudeWorkspace.psm1 records the write so cleanup can undo it. The
     # same file carries the grant to edit this worktree's own .claude folder.
     $null = Set-WorkerWorkspaceSettings -WorktreePath $worktree -AdditionalDirectories @($briefDir)
 

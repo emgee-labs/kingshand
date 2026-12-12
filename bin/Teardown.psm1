@@ -16,10 +16,20 @@ Set-StrictMode -Version Latest
 #      removed. A commit is safe when it is on a remote branch, or already merged into the local
 #      branch the worker was cut from - the crew record's base with a leading `origin/` stripped,
 #      so `origin/dev` is checked as `dev` - because merged work is landed work, and a local-only
-#      project lands by merging and never pushes. Where the base is empty or that local branch does
-#      not exist, only the remote test counts; a base that cannot be read is never taken as safe.
+#      project lands by merging and never pushes. A base written as a commit id - a cold
+#      reviewer's is the commit under review, often on no remote yet - is safe along with
+#      everything reachable from it, because the base is where the copy started and never its own
+#      work; that holds with or without a remote. Only a hex id is read as a commit, so a symbolic
+#      name such as HEAD vouches for nothing. Where the base is empty, or names no local branch and
+#      no commit, only the remote test counts; a base that cannot be read is never taken as safe.
 #      The kingshand gate's own `no-mistakes` remote is not counted as a remote here: it is a local
 #      repository on this machine, and a commit only there has not reached a server.
+#      Dispatch writes .claude/settings.local.json into every copy, and where a project tracks
+#      that file, or neither tracks nor ignores it, dispatch's own write reads as a change. It is
+#      left out of the uncommitted check only while ClaudeWorkspace.psm1's record says the file
+#      still holds exactly what dispatch wrote and git reads it as modified or untracked, nothing
+#      staged. Any other change to it is the worker's and keeps the copy; so does a missing or
+#      unreadable record, by name, because nothing then says what dispatch wrote.
 #   3. Stop the agent if one is alive in the copy - found by its cwd, never by the dispatched id,
 #      because herdr cuts a long name to 25 characters plus a hash and a stop against the long name
 #      reports success having done nothing. Stop-HerdrAgent exits with `/exit` and never kills; a
@@ -34,7 +44,10 @@ Set-StrictMode -Version Latest
 #      folder, and the copy is kept.
 #   5. Close the worker's workspace when its pane was the last one in it. A workspace holding a
 #      live agent is never closed.
-#   6. `git worktree remove`, never with --force, so git refuses a dirty tree a second time.
+#   6. Put dispatch's own settings file back - to what the project tracks, or deleted where it
+#      tracks none - only now, once nothing runs under it, and only after the record is checked
+#      once more. Then `git worktree remove`, never with --force, so git refuses a dirty tree a
+#      second time.
 #   7. Check the folder is actually gone. Where git dropped the worktree but the folder stayed - a
 #      handle still open on it - delete the folder once no pane holds it, long paths included. A
 #      folder git no longer lists is deleted only when it has no `.git` entry of any kind and its
@@ -82,6 +95,8 @@ Import-Module (Join-Path $PSScriptRoot 'Index.psm1')
 $script:WorkspaceLabel = 'kingshand'
 # The review gate's own remote, which is a repository on this machine rather than a server.
 $script:GateRemote = 'no-mistakes'
+# The settings file dispatch writes into every copy, as git names it from the copy's root.
+$script:DispatchSettings = '.claude/settings.local.json'
 # The top-level entries a folder git no longer lists may hold and still be deleted unread.
 $script:BuildOutput = @('node_modules', 'bin', 'obj', '.angular', 'dist', 'build', 'out', 'target',
                         '.next', '.nuxt', 'coverage', '.turbo', '.cache')
@@ -91,15 +106,17 @@ function Get-TeardownDefaultPath {
     Join-Path (Get-KingshandHome) $Leaf
 }
 
+# -Raw keeps stdout alone and untrimmed, for an answer whose leading space is part of a field.
 function Invoke-TeardownGit {
-    param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string[]]$Arguments)
+    param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string[]]$Arguments, [switch]$Raw)
 
     $PSNativeCommandUseErrorActionPreference = $false
-    $out  = & git -C $Directory @Arguments 2>&1
+    $out  = if ($Raw) { & git -C $Directory @Arguments 2>$null } else { & git -C $Directory @Arguments 2>&1 }
     $code = $LASTEXITCODE
     $global:LASTEXITCODE = 0
     $text = (@($out) | ForEach-Object { "$_" }) -join "`n"
-    [pscustomobject]@{ ok = ($code -eq 0); text = $text.Trim(); code = $code }
+    if (-not $Raw) { $text = $text.Trim() }
+    [pscustomobject]@{ ok = ($code -eq 0); text = $text; code = $code }
 }
 
 function ConvertTo-TeardownPath {
@@ -163,6 +180,13 @@ function Get-UnpushedCount {
         $ref = "refs/heads/$local"
         if ((Invoke-TeardownGit -Directory $Directory -Arguments @('rev-parse', '--verify', '--quiet', $ref)).ok) { $not += $ref }
     }
+    # A base written as a commit id - a cold reviewer's is the commit under review - names that
+    # commit. Only a hex id is read this way, so a symbolic name such as HEAD, which in the copy is
+    # the worker's own tip, never vouches for anything.
+    if ($Base -match '^[0-9a-fA-F]{4,64}$') {
+        $c = Invoke-TeardownGit -Directory $Directory -Arguments @('rev-parse', '--verify', '--quiet', "$Base^{commit}")
+        if ($c.ok -and $c.text -match '^[0-9a-f]{40,64}$') { $not += $c.text }
+    }
     $r = Invoke-TeardownGit -Directory $Directory -Arguments (@('rev-list', '--count', $Rev, '--not') + $not)
     if (-not $r.ok) { return $null }
     $n = 0
@@ -170,20 +194,91 @@ function Get-UnpushedCount {
     $n
 }
 
-# Whether a copy git still lists may be removed: '' when it may, otherwise the reason it is kept.
+# Whether the settings file dispatch writes into every copy reads as a change, and if so whether
+# that change is dispatch's own, by step 2's rule.
+#
+#   .why   '' or the reason the copy is kept
+#   .edit  '' where the file reads as no change; tracked or untracked where it is dispatch's own
+#          write, to be put back or deleted at step 6
+function Get-DispatchSettingsEdit {
+    param([Parameter(Mandatory)][string]$CopyPath)
+
+    $say = { param($why, $edit) [pscustomobject]@{ why = $why; edit = $edit } }
+    $file = $script:DispatchSettings
+    # git's NUL-separated status records, each `XY <path>`, untrimmed so a leading space survives.
+    $s = Invoke-TeardownGit -Directory $CopyPath -Raw -Arguments @(
+        'status', '--porcelain=v1', '-z', '--untracked-files=all', '--', $file)
+    if (-not $s.ok) { return & $say "git could not read the status of its $file, so it is kept unread (exit $($s.code))" '' }
+    $records = @($s.text -split "`0" | Where-Object { $_ })
+    if ($records.Count -eq 0) { return & $say '' '' }
+    if ($records.Count -ne 1 -or $records[0].Length -lt 4) {
+        return & $say "git answered the status of its $file in a shape this cannot read, so it is kept" ''
+    }
+    $xy = $records[0].Substring(0, 2)
+    $edit = switch -CaseSensitive ($xy) { ' M' { 'tracked' } '??' { 'untracked' } default { '' } }
+    if (-not $edit) {
+        return & $say ("its $file reads '$xy' in git status - staged, deleted or otherwise changed " +
+                       "beyond the file dispatch writes - so the change is the worker's") ''
+    }
+
+    $state = Get-WorkerSettingsState -WorktreePath $CopyPath
+    switch ($state.state) {
+        'as-written' { return & $say '' $edit }
+        'changed'    { return & $say "its $file was changed after dispatch wrote it, so the change is the worker's - $($state.detail)" '' }
+        'no-record'  { return & $say "its $file reads as changed and no record says what dispatch wrote there, so it is kept - check it by hand ($($state.detail))" '' }
+        default      { return & $say "the record of what dispatch wrote to its $file could not be read, so it is kept - $($state.detail)" '' }
+    }
+}
+
+# Step 6's first half: puts dispatch's own settings file back to what the project tracks, or deletes
+# it where the project does not track it, after checking once more that it is still exactly what
+# dispatch wrote. '' when it went, otherwise the reason the copy is kept.
+function Restore-DispatchSettings {
+    param([Parameter(Mandatory)][string]$CopyPath, [Parameter(Mandatory)][string]$Edit, $Removed)
+
+    $file = $script:DispatchSettings
+    $state = Get-WorkerSettingsState -WorktreePath $CopyPath
+    if ($state.state -ne 'as-written') {
+        return "its $file is no longer what dispatch wrote, so it is kept - $($state.detail)"
+    }
+    if ($Edit -eq 'tracked') {
+        $r = Invoke-TeardownGit -Directory $CopyPath -Arguments @('checkout', '--', $file)
+        if (-not $r.ok) { return "git could not put its $file back to what the project tracks: $($r.text)" }
+        $Removed.Add("settings $file restored to what the project tracks")
+        return ''
+    }
+    try { Remove-Item -LiteralPath (Join-Path $CopyPath $file) -Force -ErrorAction Stop }
+    catch { return "its $file could not be deleted ($($_.Exception.Message))" }
+    $Removed.Add("settings $file deleted, as the project does not track it")
+    ''
+}
+
+# Whether a copy git still lists may be removed.
+#
+#   .why       '' when it may, otherwise the reason it is kept
+#   .settings  Get-DispatchSettingsEdit's .edit, for step 6
 function Get-CopyRefusal {
     param([Parameter(Mandatory)][string]$CopyPath, [string]$Base = '')
 
-    $status = Invoke-TeardownGit -Directory $CopyPath -Arguments @('status', '--porcelain')
-    if (-not $status.ok) { return "git could not read its status, so it is kept unread: $($status.text)" }
+    $say = { param($why, $settings) [pscustomobject]@{ why = $why; settings = $settings } }
+    $settings = Get-DispatchSettingsEdit -CopyPath $CopyPath
+    if ($settings.why) { return & $say $settings.why '' }
+    $statusArgs = @('status', '--porcelain')
+    if ($settings.edit) {
+        # Every other path, listed file by file so an untracked .claude folder holding something
+        # beside dispatch's file still counts.
+        $statusArgs += @('--untracked-files=all', '--', '.', ":(exclude)$($script:DispatchSettings)")
+    }
+    $status = Invoke-TeardownGit -Directory $CopyPath -Arguments $statusArgs
+    if (-not $status.ok) { return & $say "git could not read its status, so it is kept unread: $($status.text)" '' }
     if ($status.text) {
         $n = @($status.text -split "`n" | Where-Object { $_.Trim() }).Count
-        return "it has uncommitted changes ($n paths)"
+        return & $say "it has uncommitted changes ($n paths)" ''
     }
     $unpushed = Get-UnpushedCount -Directory $CopyPath -Rev 'HEAD' -Base $Base
-    if ($null -eq $unpushed) { return 'git could not say whether its commits are on a remote, so it is kept' }
-    if ($unpushed -gt 0) { return "$unpushed commits on it are on no remote branch nor merged into its base" }
-    ''
+    if ($null -eq $unpushed) { return & $say 'git could not say whether its commits are on a remote, so it is kept' '' }
+    if ($unpushed -gt 0) { return & $say "$unpushed commits on it are on no remote branch nor merged into its base" '' }
+    & $say '' $settings.edit
 }
 
 # Whether a folder git no longer lists may be deleted, by the rule this module's header owns.
@@ -362,9 +457,11 @@ function Invoke-CopyTeardown {
     $isRegistered = Test-TeardownRegistered -Registered $registered -Path $copy
 
     # 2. Refuse before touching anything.
+    $settingsEdit = ''
     if ($exists -and $isRegistered) {
-        $why = Get-CopyRefusal -CopyPath $copy -Base $Base
-        if ($why) { & $keep $why; return & $result $false }
+        $refusal = Get-CopyRefusal -CopyPath $copy -Base $Base
+        if ($refusal.why) { & $keep $refusal.why; return & $result $false }
+        $settingsEdit = $refusal.settings
     } elseif ($exists) {
         if (Test-Path -LiteralPath (Join-Path $copy '.git') -PathType Container) {
             & $keep 'it holds a repository of its own rather than a worktree, so git cannot vouch for it'
@@ -400,8 +497,12 @@ function Invoke-CopyTeardown {
     $why = Close-CopyPanes -Copy $copy -RecordedPaneId $RecordedPaneId -Removed $removed -Kept $kept
     if ($why) { & $keep $why; return & $result $false }
 
-    # 6. git worktree remove, never forced.
+    # 6. Dispatch's own settings file put back, then git worktree remove, never forced.
     if ($exists -and $isRegistered) {
+        if ($settingsEdit) {
+            $why = Restore-DispatchSettings -CopyPath $copy -Edit $settingsEdit -Removed $removed
+            if ($why) { & $keep $why; return & $result $false }
+        }
         $rm = Invoke-TeardownGit -Directory $repo -Arguments @('worktree', 'remove', $copy)
         $again = Get-RegisteredCopies -RepoPath $repo
         if (-not $again.ok) { & $keep "git could not confirm the removal - $($again.error)"; return & $result $false }

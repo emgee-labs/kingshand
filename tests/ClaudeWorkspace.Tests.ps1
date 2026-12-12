@@ -135,6 +135,84 @@ Describe 'Set-WorkerWorkspaceSettings writes the two grants that used to be comm
     }
 }
 
+# Cleanup tells dispatch's own settings file from a worker's edit by the record the writer keeps in
+# the worktree's administrative folder under .git.
+Describe 'Set-WorkerWorkspaceSettings records what it wrote, and Get-WorkerSettingsState reads it back' {
+    BeforeEach {
+        $script:Repo = New-CaseDir
+        $null = & git init -q -b main $script:Repo 2>&1
+        $null = & git -C $script:Repo -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init 2>&1
+        $script:Copy = Join-Path $script:Repo '.claude\worktrees\w1'
+        $null = & git -C $script:Repo worktree add -q -b worktree-w1 $script:Copy main 2>&1
+        $script:File = Join-Path $script:Copy '.claude\settings.local.json'
+    }
+
+    It 'writes the record inside the worktree''s own folder under .git, never in the working tree' {
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $script:Copy
+        $where = Get-WorkerSettingsRecordPath -WorktreePath $script:Copy
+        $where.ok | Should -BeTrue
+        Test-Path -LiteralPath $where.path -PathType Leaf | Should -BeTrue
+        $root = [IO.Path]::GetFullPath((Join-Path $script:Repo '.git\worktrees')) + [IO.Path]::DirectorySeparatorChar
+        [IO.Path]::GetFullPath($where.path).StartsWith($root, [StringComparison]::OrdinalIgnoreCase) | Should -BeTrue
+        (Get-WorkerSettingsState -WorktreePath $script:Copy).state | Should -Be 'as-written'
+    }
+
+    It 'reads a file changed after the write as changed, and a deleted one as changed' {
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $script:Copy
+        Add-Content -LiteralPath $script:File -Value ' '
+        (Get-WorkerSettingsState -WorktreePath $script:Copy).state | Should -Be 'changed'
+        Remove-Item -LiteralPath $script:File
+        (Get-WorkerSettingsState -WorktreePath $script:Copy).state | Should -Be 'changed'
+    }
+
+    It 'answers no-record where the writer never ran' {
+        (Get-WorkerSettingsState -WorktreePath $script:Copy).state | Should -Be 'no-record'
+    }
+
+    It 'answers unreadable, naming the record, for a record that is not JSON' {
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $script:Copy
+        $where = Get-WorkerSettingsRecordPath -WorktreePath $script:Copy
+        Set-Content -LiteralPath $where.path -Value 'not json'
+        $s = Get-WorkerSettingsState -WorktreePath $script:Copy
+        $s.state | Should -Be 'unreadable'
+        $s.detail.Contains($where.path) | Should -BeTrue
+    }
+
+    It 'answers unreadable for a record missing its hash' {
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $script:Copy
+        $where = Get-WorkerSettingsRecordPath -WorktreePath $script:Copy
+        Set-Content -LiteralPath $where.path -Value '{ "kind": "kingshand-worker-settings", "file": ".claude/settings.local.json" }'
+        (Get-WorkerSettingsState -WorktreePath $script:Copy).state | Should -Be 'unreadable'
+    }
+
+    It 'answers unreadable where the folder is not a linked worktree' {
+        (Get-WorkerSettingsState -WorktreePath (New-CaseDir)).state | Should -Be 'unreadable'
+        (Get-WorkerSettingsState -WorktreePath $script:Repo).state | Should -Be 'unreadable'
+    }
+
+    It 'rewrites its own record when the same worktree is prepared again' {
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $script:Copy -AdditionalDirectories @('D:\first')
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $script:Copy -AdditionalDirectories @('D:\second')
+        (Get-WorkerSettingsState -WorktreePath $script:Copy).state | Should -Be 'as-written'
+    }
+
+    It 'refuses to write over a file at the record''s path it did not write, and writes no settings' {
+        $where = Get-WorkerSettingsRecordPath -WorktreePath $script:Copy
+        Set-Content -LiteralPath $where.path -Value 'somebody else''s'
+        { Set-WorkerWorkspaceSettings -WorktreePath $script:Copy } | Should -Throw '*not a record this module wrote*'
+        Get-Content -LiteralPath $where.path -Raw | Should -BeLike "somebody else's*"
+        Test-Path -LiteralPath $script:File | Should -BeFalse
+    }
+
+    It 'writes no record, and nothing into any .git, for a folder that is not a worktree''s root' {
+        $inside = Join-Path $script:Copy 'sub'
+        $null = New-Item -ItemType Directory -Force -Path $inside
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $inside
+        (Get-WorkerSettingsRecordPath -WorktreePath $inside).ok | Should -BeFalse
+        Test-Path -LiteralPath (Get-WorkerSettingsRecordPath -WorktreePath $script:Copy).path | Should -BeFalse
+    }
+}
+
 # Claude Code ignores defaultMode bypassPermissions in a settings.local.json and starts the worker in
 # Manual mode, where a write under .claude\ is a protected path that stops on a menu. The grant is a
 # PermissionRequest hook in the same file, scoped to the one .claude folder it was written for.
