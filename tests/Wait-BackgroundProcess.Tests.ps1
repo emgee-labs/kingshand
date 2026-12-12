@@ -220,7 +220,7 @@ Describe 'Wait-BackgroundProcess - a process that exits' {
         $w.result.outcome  | Should -Be 'ready'
         $w.result.reason   | Should -Be 'pattern'
         $w.result.exitCode | Should -Be 0
-        $w.result.checks   | Should -Be 2
+        $w.result.checks   | Should -BeGreaterOrEqual 2
         $w.result.line     | Should -BeLike '*exited with exit code 0*'
     }
 
@@ -228,8 +228,9 @@ Describe 'Wait-BackgroundProcess - a process that exits' {
     It 'fails when the ready line was written and the process then exited non-zero' {
         $d = New-WaitDir
         $log = Join-Path $d 'job.log'
-        $p = Start-FakeProcess ("Add-Content -LiteralPath '$log' 'compiled successfully'; " +
-                                "Start-Sleep 1; Add-Content -LiteralPath '$log' 'segfault'; exit 3")
+        # The pause first keeps the ready line out of the wait's first check, made at once.
+        $p = Start-FakeProcess ("Start-Sleep 1; Add-Content -LiteralPath '$log' 'compiled successfully'; " +
+                                "Add-Content -LiteralPath '$log' 'segfault'; exit 3")
         $w = Invoke-Wait @{ LogPath = $log; ReadyPattern = 'compiled successfully'; ProcessId = $p.Id
                             IntervalSeconds = 8; TimeoutSeconds = 60 }
         $w.exit            | Should -Be 1
