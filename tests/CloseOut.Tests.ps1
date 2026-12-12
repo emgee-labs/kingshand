@@ -50,15 +50,43 @@ BeforeAll {
         [pscustomobject]@{ ok = $true; text = ($body | ConvertTo-Json -Depth 4); error = '' }
     }
 
+    # tasks-axi: `done` answers by $script:ItemOk, `show` with $script:ShowReply - TOON text shaped
+    # exactly as the tool prints it, so the module's real decoder reads it.
     function Set-Downstream {
-        param([bool]$ItemOk = $true)
+        param([bool]$ItemOk = $true, $Show = $null)
         $script:ItemOk = $ItemOk
+        $script:ShowReply = $Show
         Mock -ModuleName CloseOut Invoke-CloseOutTasksAxi {
+            if ($Arguments[0] -eq 'show') { return $script:ShowReply }
             [pscustomobject]@{ ok = $script:ItemOk; text = ''; error = if ($script:ItemOk) { '' } else { 'tasks-axi exited 1.' } }
         }
         Mock -ModuleName CloseOut Remove-WorkerCopy {
             [pscustomobject]@{ id = $WorkerId; outcome = 'removed'; removed = @("worker $WorkerId"); kept = @() }
         }
+    }
+
+    # `tasks-axi show <key> --full` finding the task in the given state.
+    function New-ShowFound {
+        param([string]$Key, [string]$State)
+        $text = "task:`n  id: $Key`n  title: a decision`n  state: $State`n  held: " +
+                $(if ($State -eq 'done') { 'no' } else { 'yes' }) + "`n  kind: task`n"
+        [pscustomobject]@{ ok = $true; text = $text; error = '' }
+    }
+    # `tasks-axi show <key> --full` not finding it - the tool exits 1 and says NOT_FOUND.
+    function New-ShowNotFound {
+        param([string]$Key)
+        $text = "error: `"Task \`"$Key\`" not found in this backlog`"`ncode: NOT_FOUND`n" +
+                "help[1]: Run ``tasks-axi list`` to see existing tasks`n"
+        [pscustomobject]@{ ok = $false; text = $text; error = 'tasks-axi exited 1.' }
+    }
+    # The archive tasks-axi prunes closed items into, under the installation root close-out runs at.
+    function Set-Archive {
+        param($F, [string[]]$Lines)
+        $dir = Join-Path $F.root 'data'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $path = Join-Path $dir 'done-archive.md'
+        Set-Content -LiteralPath $path -Value $Lines -Encoding utf8NoBOM
+        $path
     }
 
     # Nothing downstream ran: the stage is where it was, no item was closed, nothing was cleaned up.
@@ -191,15 +219,6 @@ Describe 'a confirmed merge closes out' {
         Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
     }
 
-    It 'does not clean up a worker parked on a hold' {
-        $f = New-State -WaitingOn 'w1-decision'
-        Set-Gh -View (New-View)
-        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
-        $r.outcome | Should -Be 'landed'
-        $r.cleanupSkipped | Should -BeLike 'parked on hold w1-decision*'
-        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
-    }
-
     It 'names an item tasks-axi would not close, and still records the confirmed merge' {
         Set-Downstream -ItemOk $false
         $f = New-State
@@ -226,6 +245,165 @@ Describe 'a confirmed merge closes out' {
         $f = New-State
         { Complete-MergeCloseOut -WorkerId 'nobody' -PullRequest $script:Url -StatePath $f.state -Root $f.root } |
             Should -Throw '*nothing recorded to close out*'
+    }
+}
+
+# A worker's `waiting_on` pointer is never cleared, so it still names a hold answered long ago. Only a
+# hold still open blocks the cleanup; one that cannot be found or read blocks it too, with its own
+# reason, and is never read as closed.
+Describe 'a confirmed merge cleans up a worker that once parked only once its hold is closed' {
+    It 'does not clean up a worker whose hold is still open' {
+        $f = New-State -WaitingOn 'w1-decision'
+        Set-Downstream -Show (New-ShowFound -Key 'w1-decision' -State 'open')
+        Set-Gh -View (New-View)
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.outcome | Should -Be 'landed'
+        $r.itemClosed | Should -BeTrue
+        Get-Stage $f | Should -Be 'landed'
+        $r.cleanupSkipped | Should -BeLike 'parked on hold w1-decision, still open*'
+        $r.cleanup | Should -BeNullOrEmpty
+        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
+        Should -Invoke -ModuleName CloseOut Invoke-CloseOutTasksAxi -Times 1 -Exactly -ParameterFilter {
+            ($Arguments -join ' ') -eq 'show w1-decision --full' -and $Root -eq $f.root
+        }
+    }
+
+    It 'cleans up a worker whose hold the backlog reports done' {
+        $f = New-State -WaitingOn 'w1-decision'
+        Set-Downstream -Show (New-ShowFound -Key 'w1-decision' -State 'done')
+        Set-Gh -View (New-View)
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.outcome | Should -Be 'landed'
+        $r.cleanupSkipped | Should -Be ''
+        $r.cleanup.outcome | Should -Be 'removed'
+        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 1 -Exactly -ParameterFilter { $WorkerId -eq 'w1' }
+    }
+
+    It 'cleans up a worker whose hold was pruned into the archive on its own closed entry' {
+        $f = New-State -WaitingOn 'w1-decision'
+        Set-Downstream -Show (New-ShowNotFound -Key 'w1-decision')
+        $null = Set-Archive $f @(
+            '# Done archive', '',
+            '- [x] w1-decision - Which way the copy reads (done 2026-01-01) (hold: King''s call) (hold-kind: captain)',
+            '  answered: the short one')
+        Set-Gh -View (New-View)
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.outcome | Should -Be 'landed'
+        $r.cleanupSkipped | Should -Be ''
+        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 1 -Exactly
+    }
+
+    It 'skips, naming the missing record, for a key in neither the backlog nor the archive' {
+        $f = New-State -WaitingOn 'w1-decision'
+        Set-Downstream -Show (New-ShowNotFound -Key 'w1-decision')
+        $null = Set-Archive $f @('# Done archive', '', '- [x] w2-other - Something else (done 2026-01-01)')
+        Set-Gh -View (New-View)
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.outcome | Should -Be 'landed'
+        $r.cleanupSkipped | Should -BeLike 'hold w1-decision not found*never permission to clean up'
+        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
+    }
+
+    It 'skips, naming the missing record, where there is no archive at all' {
+        $f = New-State -WaitingOn 'w1-decision'
+        Set-Downstream -Show (New-ShowNotFound -Key 'w1-decision')
+        Set-Gh -View (New-View)
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.cleanupSkipped | Should -BeLike 'hold w1-decision not found*no archive*'
+        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
+    }
+
+    It 'does not read a longer key that opens with this one as this one''s closed entry' {
+        $f = New-State -WaitingOn 'w1-decision'
+        Set-Downstream -Show (New-ShowNotFound -Key 'w1-decision')
+        $null = Set-Archive $f @(
+            '- [x] w1-decision-2 - A later decision (done 2026-01-01) (hold: x) (hold-kind: captain)',
+            '- [x] w1-decisions - Another one (done 2026-01-01)')
+        Set-Gh -View (New-View)
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.cleanupSkipped | Should -BeLike 'hold w1-decision not found*'
+        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
+    }
+
+    It 'escapes the key, so a dot in it is not a wildcard' {
+        $f = New-State -WaitingOn 'w1.v2'
+        Set-Downstream -Show (New-ShowNotFound -Key 'w1.v2')
+        $null = Set-Archive $f @('- [x] w1xv2 - Not this one (done 2026-01-01)')
+        Set-Gh -View (New-View)
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.cleanupSkipped | Should -BeLike 'hold w1.v2 not found*'
+        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
+    }
+
+    It 'skips, naming the failed read, where the queue cannot be read - never read as closed' {
+        $f = New-State -WaitingOn 'w1-decision'
+        Set-Downstream -Show ([pscustomobject]@{ ok = $false; text = ''; error = 'tasks-axi is not installed.' })
+        # A closed entry in the archive must not rescue a read that failed: only NOT_FOUND looks there.
+        $null = Set-Archive $f @('- [x] w1-decision - Answered (done 2026-01-01)')
+        Set-Gh -View (New-View)
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.outcome | Should -Be 'landed'
+        $r.cleanupSkipped | Should -BeLike 'hold w1-decision unreadable*not installed*never read as closed'
+        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
+    }
+
+    It 'skips, naming the failed read, where the queue errors with something other than not found' {
+        $f = New-State -WaitingOn 'w1-decision'
+        Set-Downstream -Show ([pscustomobject]@{
+            ok = $false; text = "error: backlog file is malformed`ncode: PARSE_ERROR`n"; error = 'tasks-axi exited 1.' })
+        Set-Gh -View (New-View)
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.cleanupSkipped | Should -BeLike 'hold w1-decision unreadable*PARSE_ERROR*'
+        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
+    }
+
+    It 'skips, naming the failed read, where the queue answers with no state for the key' {
+        $f = New-State -WaitingOn 'w1-decision'
+        Set-Downstream -Show ([pscustomobject]@{ ok = $true; text = "task:`n  id: w1-decision`n  title: x`n"; error = '' })
+        Set-Gh -View (New-View)
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.cleanupSkipped | Should -BeLike 'hold w1-decision unreadable*'
+        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
+    }
+
+    It 'skips, naming the failed read, where the queue answers about another task' {
+        $f = New-State -WaitingOn 'w1-decision'
+        Set-Downstream -Show (New-ShowFound -Key 'w1-decision-2' -State 'done')
+        Set-Gh -View (New-View)
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.cleanupSkipped | Should -BeLike 'hold w1-decision unreadable*'
+        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
+    }
+
+    It 'skips, naming the failed read, where the archive cannot be read' {
+        $f = New-State -WaitingOn 'w1-decision'
+        Set-Downstream -Show (New-ShowNotFound -Key 'w1-decision')
+        $path = Set-Archive $f @('- [x] w1-decision - Answered (done 2026-01-01)')
+        Set-Gh -View (New-View)
+        $lock = [System.IO.File]::Open($path, 'Open', 'Read', 'None')
+        try {
+            $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        } finally { $lock.Dispose() }
+        $r.cleanupSkipped | Should -BeLike 'hold w1-decision unreadable*archive could not be read*'
+        Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
+    }
+
+    It 'does not read the hold of a worker already cleaned up' {
+        $f = New-State -WaitingOn 'w1-decision' -TornDown
+        Set-Downstream -Show (New-ShowFound -Key 'w1-decision' -State 'open')
+        Set-Gh -View (New-View)
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.cleanupSkipped | Should -BeLike 'already cleaned up*'
+        Should -Invoke -ModuleName CloseOut Invoke-CloseOutTasksAxi -Times 0 -Exactly -ParameterFilter { $Arguments[0] -eq 'show' }
+    }
+
+    It 'does not read the hold where the merge was not confirmed' {
+        $f = New-State -WaitingOn 'w1-decision'
+        Set-Downstream -Show (New-ShowFound -Key 'w1-decision' -State 'done')
+        Set-Gh -View (New-View -State 'OPEN' -MergedAt '' -Oid '')
+        $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
+        $r.outcome | Should -Be 'still-open'
+        Assert-NothingDownstream $f $r
     }
 }
 

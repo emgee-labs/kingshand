@@ -795,8 +795,12 @@ Describe 'merging on the forge is a per-repository permission, off unless declar
                      '`unreadable` even when the user merged it, **and close-out stops there and is ' +
                      'reported as the user''s to finish.**')
         Assert-Phrase -Text $step -Where 'muster Step 8a' `
-            -Phrase ('Where it says the worker is parked on a hold, go to Step 8b and read that ' +
-                     'hold: still open, the worker goes to Step 6; closed, Step 8b cleans it up')
+            -Phrase ('**The command reads the hold a worker''s pointer names exactly as Step 8b does, ' +
+                     'and cleans up only where that hold is closed**')
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase ('Where it says the worker is parked on a hold still open, the worker goes to ' +
+                     'Step 6. Where it says the hold was not found or could not be read, that is a ' +
+                     'cause to establish, as Step 8b says, never a pass.')
         $step.Contains("Set-CrewStage -State `$s -WorkerId `"<id>`" -Stage 'landed'") |
             Should -BeFalse -Because 'landed is set by the command that confirmed the merge, never by hand here'
     }
