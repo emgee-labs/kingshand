@@ -5451,6 +5451,10 @@ Describe 'the skills are project-local and nothing reaches into the user profile
                 -Phrase ('**Where liveness cannot be read the line says `running count unknown` and ' +
                          'what could not be read**, never a number and never `nothing running`')
             Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('Where liveness cannot be read but the record holds no unfinished work, ' +
+                         'nothing kingshand dispatched can be running, so the line says ' +
+                         '`nothing running` and takes no reading.')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
                 -Phrase 'many workers are running, `nothing running`, or `running count unknown`'
         }
 

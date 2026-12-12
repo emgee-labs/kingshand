@@ -1777,6 +1777,11 @@ Describe 'The running count comes from the liveness reader, and unknown is never
         }
         Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
         Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+        $script:UnfinishedHome = New-TempFixtureDir
+        New-Item -ItemType Directory -Path (Join-Path $script:UnfinishedHome 'state') | Out-Null
+        @{ workers = @{ 'kh' = @{ ticket = 'kh'; stage = 'implementing' } } } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $script:UnfinishedHome 'state\crew.json') -Encoding utf8
+        Mock -ModuleName Usage Get-KingshandHome { $script:UnfinishedHome }
         InModuleScope Usage { $script:LastSpoken = $null }
         $script:Start = [datetimeoffset]::new([datetime]::new(2026, 12, 13, 12, 0, 0),
                             [System.TimeZoneInfo]::Local.GetUtcOffset([datetime]::new(2026, 12, 13, 12, 0, 0)))
@@ -1800,6 +1805,41 @@ Describe 'The running count comes from the liveness reader, and unknown is never
         Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer -State 'unknown' -Read 'agents' }
         $null = Get-UsagePulse
         Should -Invoke -ModuleName Usage Get-UsageWindow -Times 1 -Exactly
+    }
+
+    It 'says nothing running, and reads nothing, while liveness is unknown and the record <case>' -TestCases @(
+        @{ case = 'is empty'; workers = @{} }
+        @{ case = 'holds only work that is over'; workers = @{
+            'a' = @{ ticket = 'a'; stage = 'landed' }
+            'b' = @{ ticket = 'b'; stage = 'reported' }
+            'c' = @{ ticket = 'c'; stage = 'failed' } } }
+    ) {
+        $crew = Join-Path (New-TempFixtureDir) 'crew.json'
+        @{ workers = $workers } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $crew -Encoding utf8
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer -State 'unknown' -Read 'herdr' }
+        Get-UsagePulse -CrewStatePath $crew | Should -Be 'usage not read while nothing runs - nothing running'
+        Should -Invoke -ModuleName Usage Get-UsageWindow -Times 0 -Exactly
+        Should -Invoke -ModuleName Usage Get-UsageFleet -Times 0 -Exactly
+    }
+
+    It 'stays unknown, and reads, while liveness is unknown and the record holds unfinished work' {
+        $crew = Join-Path (New-TempFixtureDir) 'crew.json'
+        @{ workers = @{
+            'a' = @{ ticket = 'a'; stage = 'landed' }
+            'b' = @{ ticket = 'b'; stage = 'implementing' } } } |
+            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $crew -Encoding utf8
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer -State 'unknown' -Read 'herdr' }
+        Get-UsagePulse -CrewStatePath $crew | Should -Be '62% session - running count unknown: herdr was not found'
+        Should -Invoke -ModuleName Usage Get-UsageWindow -Times 1 -Exactly
+    }
+
+    It 'stays unknown, never nothing running, while liveness is unknown and the record cannot be read' {
+        $crew = Join-Path (New-TempFixtureDir) 'crew.json'
+        Set-Content -LiteralPath $crew -Value '{ "workers": ' -Encoding utf8
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer -State 'unknown' -Read 'herdr' }
+        $line = Get-UsagePulse -CrewStatePath $crew
+        $line | Should -Be '62% session - running count unknown: herdr was not found'
+        $line | Should -Not -BeLike '*nothing running*'
     }
 
     It 'reads no record and takes no reading when liveness says nobody is there' {

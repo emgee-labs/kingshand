@@ -77,7 +77,9 @@ reported or failed is left out even while its helper waits for cleanup - countin
 `8 running` with one helper working - and so is a record still saying it is working for a helper
 that is gone. **Where liveness cannot be read the line says `running count unknown` and what could
 not be read**, never a number and never `nothing running`, and it takes a reading, because a helper
-may be spending. `Get-UsageRunning` in `bin\Usage.psm1` owns the join.
+may be spending. Where liveness cannot be read but the record holds no unfinished work, nothing
+kingshand dispatched can be running, so the line says `nothing running` and takes no reading.
+`Get-UsageRunning` in `bin\Usage.psm1` owns the join.
 
 ## The still-on line
 

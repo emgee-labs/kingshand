@@ -1137,10 +1137,26 @@ function Get-UsageFleet {
     return , $rows
 }
 
+# Whether the crew record holds any work that is not over, read from the file alone. Throws where
+# the record cannot be read, so the caller can keep that apart from a record with nothing in it.
+function Test-UsageCrewUnfinished {
+    [CmdletBinding()]
+    param([string]$CrewStatePath = '')
+
+    $path = if ($CrewStatePath) { $CrewStatePath } else { Join-Path (Get-KingshandHome) 'state' 'crew.json' }
+    $crew = Import-CrewState -Path $path
+    foreach ($rec in @($crew.workers.Values)) {
+        $stage = if ($rec -is [System.Collections.IDictionary]) { "$($rec['stage'])" } else { '' }
+        if (-not (Test-CrewStageOver -Stage $stage)) { return $true }
+    }
+    $false
+}
+
 # WHO IS RUNNING RIGHT NOW: a crew record whose helper the liveness reader lists, and whose stage is
 # not over. Both, because each catches what the other cannot.
 #
-#   .known     $false where liveness could not be read - then nobody is named and nothing is counted
+#   .known     $false where liveness could not be read and the record holds unfinished work - then
+#              nobody is named and nothing is counted
 #   .workers   the running rows, empty whenever .known is $false
 #   .why       what could not be read, in a few words, and empty when .known is $true
 #
@@ -1153,7 +1169,13 @@ function Get-UsageFleet {
 #
 # UNKNOWN IS NEVER A COUNT. Where liveness could not be read the answer is that nobody can say how
 # many are running - not zero, which would be the display reader's collapse all over again, and not
-# the last count, which is a figure from another moment. Nothing is read from the record then either.
+# the last count, which is a figure from another moment.
+#
+# UNLESS THE RECORD HOLDS NO UNFINISHED WORK. Then nothing kingshand dispatched can be running,
+# whatever herdr would have said, so the answer is nothing running and the pulse takes no reading -
+# the King's word, given on a machine where herdr was missing and every tick read for nothing. The
+# record is read straight from the file, never through the liveness that just failed, and a record
+# that cannot be read leaves the answer unknown.
 function Get-UsageRunning {
     [CmdletBinding()]
     param([string]$CrewStatePath = '')
@@ -1164,6 +1186,11 @@ function Get-UsageRunning {
         return [pscustomobject]@{ known = $true; workers = @(); why = '' }
     }
     if ($state -ne 'live') {
+        $unfinished = $true
+        try { $unfinished = Test-UsageCrewUnfinished -CrewStatePath $CrewStatePath } catch { }
+        if (-not $unfinished) {
+            return [pscustomobject]@{ known = $true; workers = @(); why = '' }
+        }
         $why = switch ("$(Get-JsonField $liveness 'read')") {
             'herdr'  { 'herdr was not found' }
             'server' { "herdr's server could not be read" }
