@@ -77,16 +77,18 @@ Set-StrictMode -Version Latest
 # A worker recorded with `checkout` has no copy: it goes to Stop-CheckoutWorker in
 # ClaudeWorkspace.psm1 and nothing here runs on it.
 #
-# A HELPER'S COLD REVIEWER GOES WITH IT. Every committed change is reviewed by a second worker
-# recorded as ColdReview.psm1's Get-ColdReviewerId names it, with its own copy and agent, and
-# nothing else ever cleans that reviewer up: left behind, it sits idle holding a dispatch slot.
-# So once Remove-WorkerCopy has removed a helper, it runs Remove-ColdReviewer on it, and
+# A HELPER'S COLD REVIEWER GOES WITH IT AT THE LATEST. Every committed change is reviewed by a
+# second worker recorded as ColdReview.psm1's Get-ColdReviewerId names it, with its own copy and
+# agent. `muster` cleans it up once its findings are handed back, and that is a step the Hand can
+# miss: left behind, a reviewer sits idle holding a dispatch slot. So this is the backstop: once
+# Remove-WorkerCopy has removed a helper, it runs Remove-ColdReviewer on it, and
 # Complete-MergeCloseOut runs Remove-ColdReviewer itself for a helper already cleaned up before the
 # merge. The reviewer is found from the crew record under that id and nothing else, never from a
 # folder name, and is cleaned through this same order with every refusal above. It is left alone,
 # with its reason, while its findings have not been handed back to the helper - a reviewer is never
-# cleaned up before that - while herdr reports its agent anything but idle or done, and while herdr
-# cannot be read, because a state that could not be read is never taken for a finished one.
+# cleaned up before that - while its agent's state, read through Get-HerdrAgentState, is anything
+# but idle or done, and while herdr cannot be read, because a state that could not be read is never
+# taken for a finished one.
 #
 # WHAT "KINGSHAND DISPATCHED IT" MEANS. A folder under a registered project's .claude\worktrees is
 # kingshand's when its name is a crew.json worker id or data\<name>\brief.md exists - crew.json alone
@@ -818,10 +820,15 @@ function Remove-ColdReviewer {
     if (-not $copy) { return & $say 'left' "$rid left alone: its crew record names no copy" }
     $inCopy = @($live.workers | Where-Object { Test-TeardownPathWithin "$(Get-TeardownField $_ 'cwd')" $copy })
     foreach ($a in $inCopy) {
-        $status = "$(Get-TeardownField $a 'agent_status')"
+        # Read through Get-HerdrAgentState, which owns the correction for a prompt on screen, never
+        # from the list's own agent_status.
+        $status = ''
+        try { $status = "$(Get-HerdrAgentState -Name "$(Get-TeardownField $a 'name')")" } catch {
+            return & $say 'left' "$rid left alone: its state could not be read - $($_.Exception.Message)"
+        }
         if (-not $status) {
-            return & $say 'left' ("$rid left alone: its state could not be read - herdr lists its " +
-                                  'agent with no status')
+            return & $say 'left' ("$rid left alone: its state could not be read - herdr gave no " +
+                                  'state for its agent')
         }
         if ($status -notin @('idle', 'done')) {
             return & $say 'left' "$rid left alone: it is still working - herdr reports it $status"

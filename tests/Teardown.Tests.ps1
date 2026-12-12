@@ -977,6 +977,14 @@ Describe 'the cold reviewer goes with its helper' {
             foreach ($g in $gone) { $null = $script:Herdr.agents.Remove($g) }
             [pscustomobject]@{ stopped = $true; paneId = 'p1'; refused = ''; promptBox = '' }
         }
+        # The screen-corrected state: herdr's own word, unless the fake says a prompt is showing.
+        $script:Prompting = @()
+        Mock -ModuleName Teardown Get-HerdrAgentState {
+            if ($script:Prompting -contains $Name) { return 'blocked' }
+            $a = @($script:Herdr.agents | Where-Object { $_.name -eq $Name }) | Select-Object -First 1
+            if (-not $a -or -not $a.PSObject.Properties['agent_status']) { return $null }
+            $a.agent_status
+        }
         $script:Url = 'https://github.com/acme/acme-api/pull/7'
         Mock -ModuleName CloseOut Invoke-CloseOutGh {
             $body = @{ state = 'MERGED'; mergedAt = '2026-01-02T03:04:05Z'; mergeCommit = @{ oid = ('b' * 40) } }
@@ -1074,12 +1082,33 @@ Describe 'the cold reviewer goes with its helper' {
         Test-Path -LiteralPath $w.reviewer | Should -BeTrue
     }
 
-    It 'leaves a reviewer alone, saying so, where herdr lists its agent with no status' {
+    It 'leaves a reviewer alone, saying so, where herdr gives no state for its agent' {
         $w = New-ReviewedHelper $script:F 'w-nostatus' -HandBack
         Add-ReviewerAgent $w ''
         $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
         $r.reviewer.status | Should -Be 'left'
-        $r.reviewer.detail | Should -BeLike '*its state could not be read - herdr lists its agent with no status'
+        $r.reviewer.detail | Should -BeLike '*its state could not be read - herdr gave no state for its agent'
+    }
+
+    It 'leaves a reviewer alone, saying so, where its state read throws' {
+        $w = New-ReviewedHelper $script:F 'w-statethrows' -HandBack
+        Add-ReviewerAgent $w 'idle'
+        Mock -ModuleName Teardown Get-HerdrAgentState { throw 'agent read failed from the fake' }
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*its state could not be read - agent read failed from the fake'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'leaves a reviewer herdr calls idle alone while a prompt is showing on its screen' {
+        $w = New-ReviewedHelper $script:F 'w-prompt' -HandBack
+        Add-ReviewerAgent $w 'idle'
+        $script:Prompting = @($w.rid)
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*herdr reports it blocked'
+        $script:Herdr.stops.Count | Should -Be 0
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
     }
 
     It 'never cleans up a reviewer whose findings have not been handed back' {

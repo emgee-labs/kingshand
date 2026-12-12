@@ -1517,9 +1517,11 @@ the helper waiting on them:
 Complete-ColdReview -Worker "<id>" -Project "<project>"
 ```
 
-**The reviewer is cleaned up with its helper, never on its own:** the helper's own cleanup at Step
-8b, or close-out at Step 8a, cleans up its reviewer too, and `bin\Teardown.psm1`'s header owns when
-the reviewer is left alone instead. **Never write the helper's
+Then clean the reviewer up as Step 8b cleans up `review-only` work, with `Remove-WorkerCopy` on
+`<id>-review`, so it does not hold a dispatch slot while its helper gates. **Its helper's cleanup is
+the backstop:** the helper's own cleanup at Step 8b, or close-out at Step 8a, cleans up a reviewer
+still there, and `bin\Teardown.psm1`'s header owns when the reviewer is left alone instead. **Never
+write the helper's
 result yourself**: a report with no verdict line is refused by name, and the fix is to prompt the
 reviewer to add one. A helper whose wait ended without a result has stopped by its brief, and reaches you as
 a blocker at Step 6.

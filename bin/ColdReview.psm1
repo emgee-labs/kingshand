@@ -428,6 +428,16 @@ function New-ColdReviewStage {
     }
 }
 
+# The commit a staged review request names: its `head:` line, where the file opens with the stage
+# heading this module writes, or $null where it does not. Throws when the file cannot be read.
+function Read-StagedReviewHead {
+    param([Parameter(Mandatory)][string]$Path)
+    $req = @(Get-Content -LiteralPath $Path -ErrorAction Stop)
+    if ($req.Count -eq 0 -or $req[0] -cne $script:StageHeading) { return $null }
+    foreach ($l in $req) { if ($l -cmatch '^head: ([0-9a-f]{40})$') { return $Matches[1] } }
+    $null
+}
+
 # Writes the result the helper's wait ends on. Composed here and nowhere else.
 function Write-ColdReviewResult {
     param(
@@ -578,12 +588,7 @@ function Complete-ColdReview {
         throw "The reviewer has written no findings: $report is not there. Nothing was handed back."
     }
     $head = $null
-    if (Test-Path -LiteralPath $request -PathType Leaf) {
-        $req = @(Get-Content -LiteralPath $request -ErrorAction Stop)
-        if ($req.Count -gt 0 -and $req[0] -ceq $script:StageHeading) {
-            foreach ($l in $req) { if ($l -cmatch '^head: ([0-9a-f]{40})$') { $head = $Matches[1]; break } }
-        }
-    }
+    if (Test-Path -LiteralPath $request -PathType Leaf) { $head = Read-StagedReviewHead -Path $request }
     if (-not $head) {
         throw "$request names no commit under review, so the findings cannot be tied to one. Nothing was handed back."
     }
@@ -637,12 +642,8 @@ function Get-ColdReviewHandBack {
     if (-not (Test-Path -LiteralPath $request -PathType Leaf)) {
         return & $answer 'unreadable' "no staged review request is at $request"
     }
-    try { $req = @(Get-Content -LiteralPath $request -ErrorAction Stop) } catch {
+    try { $head = Read-StagedReviewHead -Path $request } catch {
         return & $answer 'unreadable' "the staged review request could not be read ($($_.Exception.Message))"
-    }
-    $head = $null
-    if ($req.Count -gt 0 -and $req[0] -ceq $script:StageHeading) {
-        foreach ($l in $req) { if ($l -cmatch '^head: ([0-9a-f]{40})$') { $head = $Matches[1]; break } }
     }
     if (-not $head) {
         return & $answer 'unreadable' "$request is not a staged cold review naming a commit"

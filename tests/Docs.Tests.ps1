@@ -11700,10 +11700,11 @@ Describe 'a change is reviewed cold before it leaves the machine' {
     # Four reviewers once sat idle for hours after their helpers merged, holding dispatch slots,
     # because cleaning them up was a separate step the Hand had to remember. tests\Teardown.Tests.ps1
     # proves the cleanup; these pin that muster sends the reader to it rather than to a hand step.
-    It 'the reviewer is cleaned up with its helper, and close-out and teardown both report it' {
+    It 'the reviewer is cleaned up at hand-back, its helper''s cleanup is the backstop, and both report it' {
         foreach ($phrase in @(
-            '**The reviewer is cleaned up with its helper, never on its own:**',
-            'the helper''s own cleanup at Step 8b, or close-out at Step 8a, cleans up its reviewer too, and `bin\Teardown.psm1`''s header owns when the reviewer is left alone instead.',
+            'Then clean the reviewer up as Step 8b cleans up `review-only` work, with `Remove-WorkerCopy` on `<id>-review`, so it does not hold a dispatch slot while its helper gates.',
+            '**Its helper''s cleanup is the backstop:**',
+            'the helper''s own cleanup at Step 8b, or close-out at Step 8a, cleans up a reviewer still there, and `bin\Teardown.psm1`''s header owns when the reviewer is left alone instead.',
             'then clean it up as Step 8b cleans up `review-only` work - it has no helper to go with.'
         )) {
             Assert-Phrase -Text $script:CrStep4 -Where 'muster Step 4' -Phrase $phrase
