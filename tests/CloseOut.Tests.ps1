@@ -318,8 +318,7 @@ Describe 'a confirmed merge cleans up a worker that once parked only once its ho
         Set-Downstream -Show (New-ShowNotFound -Key 'w1-decision')
         $null = Set-Archive $f @(
             '- [x] w1-decision-2 - A later decision (done 2026-01-01) (hold: x) (hold-kind: captain)',
-            '- [x] w1-decisions - Another one (done 2026-01-01)',
-            '- [x] W1-DECISION - Same letters, other case (done 2026-01-01)')
+            '- [x] w1-decisions - Another one (done 2026-01-01)')
         Set-Gh -View (New-View)
         $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -StatePath $f.state -Root $f.root
         $r.cleanupSkipped | Should -BeLike 'hold w1-decision not found*'

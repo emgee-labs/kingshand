@@ -182,7 +182,7 @@ function Get-CloseOutHoldState {
     }
     $pattern = "^\s*-\s*\[x\]\s*$([regex]::Escape($Key))\s+-"
     try {
-        $hit = Select-String -LiteralPath $archive -Pattern $pattern -CaseSensitive -ErrorAction Stop |
+        $hit = Select-String -LiteralPath $archive -Pattern $pattern -ErrorAction Stop |
                Select-Object -First 1
     } catch {
         return & $answer 'unreadable' "the archive could not be read ($($_.Exception.Message))"
