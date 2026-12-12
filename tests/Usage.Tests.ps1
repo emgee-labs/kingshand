@@ -1887,12 +1887,17 @@ help[1]: No run exists for this branch
                 Should -Be '63% session - 1 running: kh-park waiting on you'
         }
 
+        It 'reads a gate answering about another branch as no run here, so the worker reads working' {
+            Set-ShimGate (Get-GateRunText -Parked -Branch 'worktree-kh-other')
+            Get-UsagePulse -CrewStatePath $script:ParkCrew |
+                Should -Be '63% session - 1 running: kh-park working'
+        }
+
         # CRITERION 7, each failure forced: a phase that cannot be read says so, never `starting`
         # and never `working`, which would be a guess that no run is there.
         It 'says the phase is unreadable when <case>' -TestCases @(
             @{ case = 'the gate prints nothing'; gate = ''; record = @{} }
             @{ case = 'the gate prints something not TOON'; gate = '[[[ {{{'; record = @{} }
-            @{ case = 'the gate answers about another branch'; gate = 'other'; record = @{} }
             @{ case = 'the record names no branch'; gate = $null; record = @{ Branch = '' } }
             @{ case = 'the record names no isolated copy'; gate = $null
                record = @{ Worktree = '' } }
@@ -1901,8 +1906,6 @@ help[1]: No run exists for this branch
         ) {
             if ($null -eq $gate) {
                 Set-ShimGate (Get-GateRunText -Parked)
-            } elseif ($gate -eq 'other') {
-                Set-ShimGate (Get-GateRunText -Parked -Branch 'worktree-kh-other')
             } else {
                 Set-ShimGate $gate
             }

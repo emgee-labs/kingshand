@@ -1307,8 +1307,10 @@ function Get-WorkerPhrase {
         if ($status -eq 'no-run' -and $signal -eq 'gate-response') {
             return 'checks parked on a decision'
         }
-        if ($status -eq 'no-run' -and $signal -eq 'no-run-reported') { return 'working' }
-        # Unreadable, or a run on another branch, which says nothing about this one.
+        if ($status -eq 'no-run' -and $signal -in @('no-run-reported', 'wrong-branch')) {
+            return 'working'
+        }
+        # Unreadable: no answer the gate gave could be read.
         return 'phase unreadable'
     }
 
