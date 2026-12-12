@@ -5458,6 +5458,22 @@ Describe 'the skills are project-local and nothing reaches into the user profile
                 -Phrase 'many workers are running, `nothing running`, or `running count unknown`'
         }
 
+        # A record never follows a worker through its own work, so the pulse called a worker on its
+        # second gate park `starting`. Usage.Tests.ps1 drives the gate read through the code; these
+        # pin the rule.
+        It 'says a worker on its own work takes its phase from its gate run, and never guesses' {
+            $v = Get-DocText (Join-Path $script:Root '.claude\skills\vigil\SKILL.md')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('**A worker still on its own work takes its phase from its own gate run, ' +
+                         'never from the stage it was dispatched at.**')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('While the record is at `dispatched` or `implementing`, the gate run on ' +
+                         'the worker''s own branch decides')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('**A gate that cannot be read says `phase unreadable`**, never the stage ' +
+                         'it replaces.')
+        }
+
         It 'says in CLAUDE.md that silence means a working pulse only for under an hour' {
             $r = Get-HandSection 'Recovery'
             Assert-Phrase -Text $r -Where 'CLAUDE.md recovery' `

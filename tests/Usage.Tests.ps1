@@ -56,6 +56,16 @@ BeforeAll {
         [pscustomobject]@{ state = $State; workers = @(); read = $Read; evidence = $Evidence }
     }
 
+    # What a worker's own gate run is doing, in Get-GateRunState's shape. A case about something
+    # else mocks the gate seam to answer no run on the branch, which leaves a worker still on its
+    # own work `working`; the cases about the phase pass their own.
+    function New-GateAnswer {
+        param([string]$Status = 'no-run', [string]$Signal = 'no-run-reported',
+              [string]$Outcome = '', [bool]$Parked = $false)
+        [pscustomobject]@{ status = $Status; signal = $Signal; detail = 'x'
+                           outcome = $Outcome; isParked = $Parked }
+    }
+
     # The probe's stdout in the shape measured on this machine: an init line, the event, a result.
     # Fractions, not percentages - 0.08 is eight percent - and epoch seconds for the resets.
     #
@@ -414,6 +424,7 @@ Describe 'Get-UsageWindow answers, or says plainly that it cannot' {
             Mock -ModuleName Usage Invoke-UsageProbe { New-ProbeOk (New-ProbeOutput -NoEvent) }
             Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
             Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+            Mock -ModuleName Usage Get-UsageWorkerGate { New-GateAnswer }
             InModuleScope Usage { $script:LastSpoken = $null }
 
             Get-UsagePulse | Should -Be 'usage unknown - 1 running: kh working'
@@ -1002,6 +1013,7 @@ Describe 'The pulse is one line, and it says nothing when nothing has changed' {
         # One worker running by default, because the pulse reads nothing while nothing runs.
         Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
         Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+        Mock -ModuleName Usage Get-UsageWorkerGate { New-GateAnswer }
 
         # The baseline the pulse compares against is one variable inside the module, living for the
         # life of the process - so each case starts from a pulse that has never spoken, the way a
@@ -1316,6 +1328,7 @@ Describe 'A quiet pulse says it is still on once an hour, and only then' {
         }
         Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
         Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+        Mock -ModuleName Usage Get-UsageWorkerGate { New-GateAnswer }
         InModuleScope Usage { $script:LastSpoken = $null }
         # Midday local time, so an hour or two either side never crosses a local midnight.
         $script:Start = [datetimeoffset]::new([datetime]::new(2026, 12, 13, 12, 0, 0),
@@ -1432,6 +1445,7 @@ Describe 'The pulse shows both account windows on one line' {
         Mock -ModuleName Usage Get-ActiveAccountName { 'office' }
         Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
         Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+        Mock -ModuleName Usage Get-UsageWorkerGate { New-GateAnswer }
         InModuleScope Usage { $script:LastSpoken = $null }
     }
 
@@ -1547,6 +1561,7 @@ Describe 'The pulse takes the fleet from the reader that already joins intent to
         InModuleScope Usage { $script:LastSpoken = $null }
         # Live, so the crew reader is reached at all; liveness with nobody there never reads it.
         Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+        Mock -ModuleName Usage Get-UsageWorkerGate { New-GateAnswer }
         $dir = New-TempFixtureDir
         $crew = Join-Path $dir 'crew.json'
         '{ "workers": {} }' | Set-Content -LiteralPath $crew -Encoding utf8
@@ -1605,6 +1620,7 @@ Describe 'The pulse takes the fleet from the reader that already joins intent to
         }
         InModuleScope Usage { $script:LastSpoken = $null }
         Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+        Mock -ModuleName Usage Get-UsageWorkerGate { New-GateAnswer }
 
         $shim = New-TempFixtureDir -Prefix 'herdr-shim-'
         Import-Module (Join-Path $PSScriptRoot 'TestExecutable.psm1') -Force
@@ -1687,6 +1703,28 @@ Describe 'The pulse counts as running only helpers that are live and whose work 
             }
         }
 
+        # The gate, as a stand-in that prints whatever `gate.txt` holds, so each worker's phase is
+        # read through the real gate reader and decoder. Every case starts from no run on the branch.
+        $null = New-TestExecutable -Path (Join-Path $script:LvDir 'no-mistakes') -Cmd @(
+            '@type "%KINGSHAND_TEST_USAGE_HERDR_DIR%\gate.txt"'
+        ) -Sh @(
+            'cat "$KINGSHAND_TEST_USAGE_HERDR_DIR/gate.txt"'
+        )
+        function Set-ShimGate {
+            param([string]$Text)
+            Set-Content -LiteralPath (Join-Path $script:LvDir 'gate.txt') -Value $Text -Encoding utf8
+        }
+        # A real capture of `no-mistakes axi status` on a branch with no run, cut to one listed run.
+        $script:GateNoRun = @'
+current_branch: worktree-kh-live
+runs_on_current_branch: 0
+count: 1 of 139 total
+runs[1]{id,branch,status,head,pr}:
+  "01M9P5F4W53Y5NP1PMKH76RBD9",worktree-kh-other,completed,2a725d3f,"https://example.com/pull/1"
+help[1]: No run exists for this branch
+'@
+
+        $script:LvCopy = New-TempFixtureDir -Prefix 'kh-live-copy-'
         $script:LvCrew = Join-Path (New-TempFixtureDir) 'crew.json'
         @{ workers = @{
             'kh-done'        = @{ ticket = 'kh-done'; repo = 'kingshand'; stage = 'landed' }
@@ -1694,7 +1732,8 @@ Describe 'The pulse counts as running only helpers that are live and whose work 
             'kh-gone'        = @{ ticket = 'kh-gone'; repo = 'kingshand'; stage = 'landed'
                                   torn_down_at = '2026-12-12T19:32:49Z' }
             'kh-dead'        = @{ ticket = 'kh-dead'; repo = 'kingshand'; stage = 'implementing' }
-            'kh-live'        = @{ ticket = 'kh-live'; repo = 'kingshand'; stage = 'implementing' }
+            'kh-live'        = @{ ticket = 'kh-live'; repo = 'kingshand'; stage = 'implementing'
+                                  worktree = $script:LvCopy; branch = 'worktree-kh-live' }
         } } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:LvCrew -Encoding utf8
 
         function Set-ShimServer {
@@ -1712,6 +1751,7 @@ Describe 'The pulse counts as running only helpers that are live and whose work 
         }
         InModuleScope Usage { $script:LastSpoken = $null }
         Set-ShimServer -Running $true
+        Set-ShimGate $script:GateNoRun
         $script:LvSavedPath = $env:PATH
         $env:PATH = $script:LvDir + [IO.Path]::PathSeparator + $env:PATH
         $env:KINGSHAND_TEST_USAGE_HERDR_DIR = $script:LvDir
@@ -1733,7 +1773,8 @@ Describe 'The pulse counts as running only helpers that are live and whose work 
     # The join key: herdr knows `T-77` only by its normalised name, which carries a hash suffix.
     It 'finds a helper under the name herdr knows it by' {
         $crew = Join-Path (New-TempFixtureDir) 'crew.json'
-        @{ workers = @{ 'T-77' = @{ ticket = 'T-77'; repo = 'acme-api'; stage = 'implementing' } } } |
+        @{ workers = @{ 'T-77' = @{ ticket = 'T-77'; repo = 'acme-api'; stage = 'implementing'
+                                    worktree = $script:LvCopy; branch = 'worktree-kh-live' } } } |
             ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $crew -Encoding utf8
         Import-Module (Join-Path $PSScriptRoot '..\bin\Herdr.psm1')
         Set-ShimAgents @(ConvertTo-HerdrAgentName -Name 'T-77')
@@ -1765,6 +1806,142 @@ Describe 'The pulse counts as running only helpers that are live and whose work 
         $line | Should -Not -BeLike '*nothing running*'
         $line | Should -Not -Match '\d+ running'
     }
+
+    # THE STALE PHASE, REPRODUCED: nothing writes a worker's own progress back to its record, so a
+    # worker on its second review-gate park still reads `dispatched`. Against the code before the
+    # fix the first case printed "1 running: kh-park starting". The phase now comes from the
+    # worker's own gate run, read through the real gate reader on its own branch.
+    Describe 'and names each one''s phase from its own gate run while the record cannot follow' {
+        BeforeAll {
+            $script:ParkCrew = Join-Path (New-TempFixtureDir) 'crew.json'
+            function Set-ParkRecord {
+                param([string]$Stage = 'dispatched', [string]$Worktree = $script:LvCopy,
+                      [string]$Branch = 'worktree-kh-park')
+                $rec = @{ ticket = 'kh-park'; repo = 'kingshand'; stage = $Stage }
+                if ($Worktree) { $rec.worktree = $Worktree }
+                if ($Branch)   { $rec.branch   = $Branch }
+                @{ workers = @{ 'kh-park' = $rec } } | ConvertTo-Json -Depth 5 |
+                    Set-Content -LiteralPath $script:ParkCrew -Encoding utf8
+            }
+            function Get-GateRunText {
+                param([string]$Branch = 'worktree-kh-park', [switch]$Parked, [string]$Outcome = '')
+                $lines = @('run:', '  id: 01M4PARKEDEXAMPLE0000000000', "  branch: $Branch",
+                           "  status: $(if ($Outcome) { 'completed' } else { 'running' })")
+                if ($Parked) { $lines += '  awaiting_agent: parked 12m' }
+                $review = if ($Parked) { 'awaiting_approval' }
+                          elseif ($Outcome) { 'completed' } else { 'running' }
+                $lines += @('  head: abc1234d',
+                            '  steps[2]{step,status,findings,duration_ms}:',
+                            '    intent,completed,0,7',
+                            "    review,$review,2,742000")
+                if ($Outcome) { $lines += "outcome: $Outcome" }
+                $lines -join "`n"
+            }
+        }
+
+        BeforeEach {
+            Set-ShimAgents @('kh-park')
+            Set-ParkRecord
+        }
+
+        It 'says a worker parked at its review gate is parked, never starting' {
+            Set-ShimGate (Get-GateRunText -Parked)
+            $line = Get-UsagePulse -CrewStatePath $script:ParkCrew
+            $line | Should -Be '63% session - 1 running: kh-park checks parked on a decision'
+            $line | Should -Not -BeLike '*starting*'
+        }
+
+        It 'says a worker whose gate is running is running checks' {
+            Set-ShimGate (Get-GateRunText)
+            Get-UsagePulse -CrewStatePath $script:ParkCrew |
+                Should -Be '63% session - 1 running: kh-park running checks'
+        }
+
+        It 'says a worker whose gate run has an outcome has finished its checks' {
+            Set-ShimGate (Get-GateRunText -Outcome 'passed')
+            Get-UsagePulse -CrewStatePath $script:ParkCrew |
+                Should -Be '63% session - 1 running: kh-park checks finished'
+        }
+
+        It 'says a worker with no gate run on its branch is working on its brief' {
+            Get-UsagePulse -CrewStatePath $script:ParkCrew |
+                Should -Be '63% session - 1 running: kh-park working'
+        }
+
+        # Requirement 4: a phase change still makes the pulse speak, and no change stays quiet.
+        It 'speaks when the gate moves the phase, and only then' {
+            Set-ShimGate (Get-GateRunText -Parked)
+            Get-UsagePulse -CrewStatePath $script:ParkCrew | Should -BeLike '*kh-park checks parked*'
+            Set-ShimGate (Get-GateRunText)
+            Get-UsagePulse -CrewStatePath $script:ParkCrew | Should -BeLike '*kh-park running checks'
+            Get-UsagePulse -CrewStatePath $script:ParkCrew | Should -BeNullOrEmpty
+            Set-ShimGate (Get-GateRunText -Outcome 'passed')
+            Get-UsagePulse -CrewStatePath $script:ParkCrew | Should -BeLike '*kh-park checks finished'
+        }
+
+        # A stage the Hand writes after reading the work is current, so the gate does not override it.
+        It 'takes the phase from the record once the Hand has moved it on' {
+            Set-ParkRecord -Stage 'ready'
+            Set-ShimGate (Get-GateRunText -Parked)
+            Get-UsagePulse -CrewStatePath $script:ParkCrew |
+                Should -Be '63% session - 1 running: kh-park waiting on you'
+        }
+
+        # CRITERION 7, each failure forced: a phase that cannot be read says so, never `starting`
+        # and never `working`, which would be a guess that no run is there.
+        It 'says the phase is unreadable when <case>' -TestCases @(
+            @{ case = 'the gate prints nothing'; gate = ''; record = @{} }
+            @{ case = 'the gate prints something not TOON'; gate = '[[[ {{{'; record = @{} }
+            @{ case = 'the gate answers about another branch'; gate = 'other'; record = @{} }
+            @{ case = 'the record names no branch'; gate = $null; record = @{ Branch = '' } }
+            @{ case = 'the record names no isolated copy'; gate = $null
+               record = @{ Worktree = '' } }
+            @{ case = 'the isolated copy is gone'; gate = $null
+               record = @{ Worktree = (Join-Path ([IO.Path]::GetTempPath()) 'kh-no-such-copy-9f2') } }
+        ) {
+            if ($null -eq $gate) {
+                Set-ShimGate (Get-GateRunText -Parked)
+            } elseif ($gate -eq 'other') {
+                Set-ShimGate (Get-GateRunText -Parked -Branch 'worktree-kh-other')
+            } else {
+                Set-ShimGate $gate
+            }
+            Set-ParkRecord @record
+            $line = Get-UsagePulse -CrewStatePath $script:ParkCrew
+            $line | Should -Be '63% session - 1 running: kh-park phase unreadable'
+        }
+    }
+}
+
+# The phase reads that the real-path cases above cannot force: a crew record that cannot be read
+# between the fleet read and the gate read, and a worker whose screen already says more.
+Describe 'A worker''s phase is never guessed when its record cannot be read' {
+    BeforeEach {
+        Mock -ModuleName Usage Get-UsageWindow {
+            [pscustomobject]@{ status = 'has-usage'; signal = 's'; percent = 62; detail = 'x'
+                               resetsAt = ''; window = 'five_hour'; takenAt = 'now' }
+        }
+        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+        InModuleScope Usage { $script:LastSpoken = $null }
+        $script:BadCrew = Join-Path (New-TempFixtureDir) 'crew.json'
+        Set-Content -LiteralPath $script:BadCrew -Value '{ "workers": { "kh": ' -Encoding utf8
+    }
+
+    It 'says the phase is unreadable when the crew record cannot be read' {
+        Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh' -Stage 'dispatched') }
+        Get-UsagePulse -CrewStatePath $script:BadCrew |
+            Should -Be '62% session - 1 running: kh phase unreadable'
+    }
+
+    It 'reads no gate for a worker stuck on a question' {
+        Mock -ModuleName Usage Get-UsageFleet {
+            @(New-FleetRow -Ticket 'kh' -Stage 'dispatched' -AgentState 'blocked')
+        }
+        Mock -ModuleName Usage Get-UsageWorkerGate { throw 'must not be read' }
+        Get-UsagePulse -CrewStatePath $script:BadCrew |
+            Should -Be '62% session - 1 running: kh stuck on a question'
+        Should -Invoke -ModuleName Usage Get-UsageWorkerGate -Times 0 -Exactly
+    }
 }
 
 # The liveness reader's three answers, through the pulse, with the reader itself mocked so each
@@ -1777,6 +1954,7 @@ Describe 'The running count comes from the liveness reader, and unknown is never
         }
         Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
         Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+        Mock -ModuleName Usage Get-UsageWorkerGate { New-GateAnswer }
         $script:UnfinishedHome = New-TempFixtureDir
         New-Item -ItemType Directory -Path (Join-Path $script:UnfinishedHome 'state') | Out-Null
         @{ workers = @{ 'kh' = @{ ticket = 'kh'; stage = 'implementing' } } } | ConvertTo-Json -Depth 5 |
@@ -1866,6 +2044,7 @@ Describe 'The running count comes from the liveness reader, and unknown is never
             Should -Be "62% session - running count unknown: herdr's agent list could not be read"
         Get-UsagePulse | Should -BeNullOrEmpty -Because 'still unknown is nothing new'
         Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+        Mock -ModuleName Usage Get-UsageWorkerGate { New-GateAnswer }
         Get-UsagePulse | Should -Be '62% session - 1 running: kh working'
     }
 
@@ -1908,6 +2087,7 @@ Describe 'The pulse on a timer' {
         }
         Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
         Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
+        Mock -ModuleName Usage Get-UsageWorkerGate { New-GateAnswer }
         InModuleScope Usage { $script:LastSpoken = $null }
     }
 

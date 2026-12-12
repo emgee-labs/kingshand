@@ -81,6 +81,14 @@ may be spending. Where liveness cannot be read but the record holds no unfinishe
 kingshand dispatched can be running, so the line says `nothing running` and takes no reading.
 `Get-UsageRunning` in `bin\Usage.psm1` owns the join.
 
+**A worker still on its own work takes its phase from its own gate run, never from the stage it
+was dispatched at.** Nothing writes a worker's progress back to its record, so a record saying
+`dispatched` once had the pulse call a worker on its second review-gate park `starting`. While the
+record is at `dispatched` or `implementing`, the gate run on the worker's own branch decides:
+`running checks`, `checks parked on a decision`, `checks finished`, or `working` where its branch
+has no run. **A gate that cannot be read says `phase unreadable`**, never the stage it replaces.
+Once the Hand has moved the record on, the record answers. `Get-WorkerPhrase` owns the mapping.
+
 ## The still-on line
 
 <!-- rule:vigil/still-on-line -->

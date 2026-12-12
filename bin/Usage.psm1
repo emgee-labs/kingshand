@@ -50,6 +50,9 @@ Import-Module (Join-Path $PSScriptRoot 'Paths.psm1')
 # The pulse decides what it calls running, so it reads both rather than a display's collapsed view.
 Import-Module (Join-Path $PSScriptRoot 'Herdr.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Crew.psm1')
+# GateRun.psm1 for Get-GateRunState: what a worker's own gate run is doing, which is the freshest
+# word on its phase while the record still says the stage it was dispatched at.
+Import-Module (Join-Path $PSScriptRoot 'GateRun.psm1')
 
 # THE KING'S CADENCE, 2026-10-22, owned here and taken from Get-UsageReadIntervalMinutes by both the
 # pulse and night's watch: a reading every five minutes, every two once a reading is at or above 85
@@ -1207,7 +1210,64 @@ function Get-UsageRunning {
         $true -eq (Get-JsonField $_ 'live') -and
         -not (Test-CrewStageOver -Stage "$(Get-JsonField $_ 'stage')")
     })
+
+    # THE GATE RUN, FOR EVERY WORKER STILL DOING ITS OWN WORK - see Get-WorkerPhrase. Read only
+    # where the record is still at a stage the worker itself moves through and nothing writes back,
+    # and only where it is not stuck on a question, which says more than any gate could.
+    $inOwnWork = @($running | Where-Object {
+        "$(Get-JsonField $_ 'stage')" -in $script:OwnWorkStages -and
+        "$(Get-JsonField $_ 'agentState')" -ne 'blocked'
+    })
+    if ($inOwnWork.Count -gt 0) {
+        $path = if ($CrewStatePath) { $CrewStatePath }
+                else { Join-Path (Get-KingshandHome) 'state' 'crew.json' }
+        # A record that cannot be read leaves every gate unreadable, never skipped: skipping it
+        # would hand each worker back to the stage that is the stale word this read replaces.
+        $crew = $null
+        try { $crew = Import-CrewState -Path $path } catch { }
+        foreach ($row in $inOwnWork) {
+            $id  = "$(Get-JsonField $row 'id')"
+            $rec = if ($crew -and $crew.workers.Contains($id)) { $crew.workers[$id] } else { $null }
+            $gate = Get-UsageWorkerGate -Record $rec
+            $row | Add-Member -NotePropertyName 'gate' -NotePropertyValue $gate -Force
+        }
+    }
     [pscustomobject]@{ known = $true; workers = $running; why = '' }
+}
+
+# The stages a worker moves through on its own, which nothing ever writes back to the record:
+# `dispatched` is written when the brief is handed over and stays until the Hand reads the finished
+# work and sets `gating`, so a worker on its second gate park still reads `dispatched`.
+$script:OwnWorkStages = @('dispatched', 'implementing')
+
+# What one worker's own gate run is doing, read through Get-GateRunState from its isolated copy and
+# guarded to its own branch. `-Record` is that worker's crew record, or $null where there is none.
+#
+# Never throws, and never answers anything but the gate reader's own state: a record that names no
+# copy or no branch, or a read that fails, comes back `unreadable` with why, because "could not ask"
+# must not read as "no run", which is a phase of its own.
+function Get-UsageWorkerGate {
+    [CmdletBinding()]
+    param([AllowNull()]$Record)
+
+    $refuse = {
+        param($signal, $detail)
+        [pscustomobject]@{ status = 'unreadable'; signal = $signal; detail = $detail
+                           outcome = ''; isParked = $false }
+    }
+    if ($Record -isnot [System.Collections.IDictionary]) {
+        return & $refuse 'no-record' 'the crew record for this worker could not be read'
+    }
+    $worktree = "$($Record['worktree'])"
+    $branch   = "$($Record['branch'])"
+    if (-not $worktree -or -not $branch) {
+        return & $refuse 'no-branch' 'the crew record names no isolated copy or no branch'
+    }
+    try {
+        Get-GateRunState -RepoPath $worktree -Branch $branch
+    } catch {
+        & $refuse 'lookup-failed' "the gate run could not be read: $($_.Exception.Message)"
+    }
 }
 
 # What one live worker is doing, in the King's own words rather than in a stage label.
@@ -1218,14 +1278,42 @@ function Get-UsageRunning {
 # recognise says so for that worker rather than being guessed at or quietly dropped. The pulse never
 # asks it about work that is over - Get-UsageRunning leaves that out - so `merged`, `stopped after a
 # failure` and `findings delivered` are for a caller that asks about one worker directly.
+#
+# THE GATE RUN FIRST, WHILE THE RECORD CANNOT FOLLOW. A worker at `dispatched` or `implementing` is
+# moving through its own work and nothing writes that back - the record said `dispatched`, and the
+# pulse said `starting`, for a worker sitting on its second review-gate park. So for those stages the
+# `gate` Get-UsageRunning attached decides: a run with no outcome is running checks or parked on a
+# decision, a run with one has finished its checks, and no run on the branch is working on the
+# brief. A gate that could not be read says `phase unreadable`, never the stage it would replace.
+# Every later stage is written by the Hand after reading the work, so the record answers for it.
 function Get-WorkerPhrase {
     [CmdletBinding()]
     param($Worker)
 
     if ((Get-JsonField $Worker 'agentState') -eq 'blocked') { return 'stuck on a question' }
 
-    switch ("$(Get-JsonField $Worker 'stage')") {
-        'dispatched'   { return 'starting' }
+    $stage = "$(Get-JsonField $Worker 'stage')"
+    $gate  = Get-JsonField $Worker 'gate'
+    if ($stage -in $script:OwnWorkStages -and $null -ne $gate) {
+        $status = "$(Get-JsonField $gate 'status')"
+        $signal = "$(Get-JsonField $gate 'signal')"
+        if ($status -eq 'has-run') {
+            if ("$(Get-JsonField $gate 'outcome')") { return 'checks finished' }
+            if ($true -eq (Get-JsonField $gate 'isParked')) { return 'checks parked on a decision' }
+            return 'running checks'
+        }
+        if ($status -eq 'no-run' -and $signal -eq 'gate-response') {
+            return 'checks parked on a decision'
+        }
+        if ($status -eq 'no-run' -and $signal -eq 'no-run-reported') { return 'working' }
+        # Unreadable, or a run on another branch, which says nothing about this one.
+        return 'phase unreadable'
+    }
+
+    switch ($stage) {
+        # The brief is handed over in the same call that records `dispatched`, so a live helper
+        # at this stage is working on it. `starting` was this word, and it outlived the start.
+        'dispatched'   { return 'working' }
         'implementing' { return 'working' }
         'gating'       { return 'running checks' }
         'ready'        { return 'waiting on you' }
