@@ -1137,7 +1137,8 @@ function Get-UsageFleet {
     return , $rows
 }
 
-# Whether the crew record holds any work that is not over, read from the file alone. Throws where
+# Whether the crew record holds any work that is not over and not cleaned up - cleanup can run at
+# `ready`, which leaves that stage in place - read from the file alone. Throws where
 # the record cannot be read, so the caller can keep that apart from a record with nothing in it.
 function Test-UsageCrewUnfinished {
     [CmdletBinding()]
@@ -1147,7 +1148,8 @@ function Test-UsageCrewUnfinished {
     $crew = Import-CrewState -Path $path
     foreach ($rec in @($crew.workers.Values)) {
         $stage = if ($rec -is [System.Collections.IDictionary]) { "$($rec['stage'])" } else { '' }
-        if (-not (Test-CrewStageOver -Stage $stage)) { return $true }
+        $tornDown = $rec -is [System.Collections.IDictionary] -and "$($rec['torn_down_at'])"
+        if (-not $tornDown -and -not (Test-CrewStageOver -Stage $stage)) { return $true }
     }
     $false
 }

@@ -1812,7 +1812,8 @@ Describe 'The running count comes from the liveness reader, and unknown is never
         @{ case = 'holds only work that is over'; workers = @{
             'a' = @{ ticket = 'a'; stage = 'landed' }
             'b' = @{ ticket = 'b'; stage = 'reported' }
-            'c' = @{ ticket = 'c'; stage = 'failed' } } }
+            'c' = @{ ticket = 'c'; stage = 'failed' }
+            'd' = @{ ticket = 'd'; stage = 'ready'; torn_down_at = '2026-12-01T10:00:00Z' } } }
     ) {
         $crew = Join-Path (New-TempFixtureDir) 'crew.json'
         @{ workers = $workers } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $crew -Encoding utf8
