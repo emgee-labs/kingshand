@@ -1293,6 +1293,125 @@ Describe 'The pulse is one line, and it says nothing when nothing has changed' {
     }
 }
 
+# A PULSE THAT DIED AND A PULSE WITH NOTHING TO SAY BOTH PRINT NOTHING, and the King read that
+# silence as breakage three times. Before this, a pulse with nothing changing printed its first line
+# and then nothing at 5, 59, 60, 61, 120 or 600 minutes. Now one still-on line follows each full
+# quiet hour. The clock is the module's own Get-UsageNow, moved by each case - nothing here sleeps.
+Describe 'A quiet pulse says it is still on once an hour, and only then' {
+    BeforeEach {
+        Mock -ModuleName Usage Get-UsageWindow {
+            [pscustomobject]@{ status = 'has-usage'; signal = 'driving-window'; percent = 62
+                               detail = 'x'; resetsAt = ''; window = 'five_hour'; takenAt = 'now' }
+        }
+        Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh') }
+        InModuleScope Usage { $script:LastSpoken = $null }
+        # Midday local time, so an hour or two either side never crosses a local midnight.
+        $script:Start = [datetimeoffset]::new([datetime]::new(2026, 12, 13, 12, 0, 0),
+                            [System.TimeZoneInfo]::Local.GetUtcOffset([datetime]::new(2026, 12, 13, 12, 0, 0)))
+        $script:Clock = $script:Start
+        Mock -ModuleName Usage Get-UsageNow { $script:Clock }
+        function Set-PulseClock { param([double]$Minutes) $script:Clock = $script:Start.AddMinutes($Minutes) }
+        function Get-LocalClock { param([double]$Minutes) $script:Start.AddMinutes($Minutes).ToLocalTime().ToString('HH:mm') }
+    }
+
+    It 'stays silent through every tick short of a full quiet hour' {
+        Get-UsagePulse | Should -Be '62% session - 1 running: kh working'
+        foreach ($m in 5, 30, 55, 59.9) {
+            Set-PulseClock $m
+            Get-UsagePulse | Should -BeNullOrEmpty -Because "only $m minutes have been quiet"
+        }
+    }
+
+    It 'says it is still on after a full quiet hour, naming its last line''s time and the count' {
+        Get-UsagePulse | Should -Not -BeNullOrEmpty
+        Set-PulseClock 60
+        Get-UsagePulse | Should -Be "still on, nothing new since $(Get-LocalClock 0) - 1 running"
+    }
+
+    It 'waits another full quiet hour before the next still-on line' {
+        Get-UsagePulse | Should -Not -BeNullOrEmpty
+        Set-PulseClock 65
+        Get-UsagePulse | Should -Not -BeNullOrEmpty
+        foreach ($m in 70, 100, 124) {
+            Set-PulseClock $m
+            Get-UsagePulse | Should -BeNullOrEmpty -Because 'the last still-on line was under an hour ago'
+        }
+        Set-PulseClock 125
+        Get-UsagePulse | Should -Be "still on, nothing new since $(Get-LocalClock 0) - 1 running" `
+            -Because 'the time named is the last real line''s, never the last still-on line''s'
+    }
+
+    # THE "SILENT TICK UPDATES NOTHING" RULE, CARRIED OVER. A still-on line moves the quiet hour's
+    # clock and nothing the pulse compares against, so a real change after it still speaks at once.
+    It 'is not a baseline change, so a real change after it still speaks' {
+        Get-UsagePulse | Should -Not -BeNullOrEmpty
+        Set-PulseClock 60
+        Get-UsagePulse | Should -BeLike 'still on, *'
+        Set-PulseClock 65
+        Mock -ModuleName Usage Get-UsageWindow {
+            [pscustomobject]@{ status = 'has-usage'; signal = 'driving-window'; percent = 67
+                               detail = 'x'; resetsAt = ''; window = 'five_hour'; takenAt = 'now' }
+        }
+        Get-UsagePulse | Should -BeNullOrEmpty -Because 'a move inside the band is still not a change'
+        Set-PulseClock 70
+        Mock -ModuleName Usage Get-UsageWindow {
+            [pscustomobject]@{ status = 'has-usage'; signal = 'driving-window'; percent = 71
+                               detail = 'x'; resetsAt = ''; window = 'five_hour'; takenAt = 'now' }
+        }
+        Get-UsagePulse | Should -Be '71% session - 1 running: kh working'
+        Set-PulseClock 75
+        Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh' -Stage 'gating') }
+        Get-UsagePulse | Should -Be '71% session - 1 running: kh running checks'
+    }
+
+    It 'restarts the quiet hour from a real change' {
+        Get-UsagePulse | Should -Not -BeNullOrEmpty
+        Set-PulseClock 30
+        Mock -ModuleName Usage Get-UsageFleet { @(New-FleetRow -Ticket 'kh' -Stage 'gating') }
+        Get-UsagePulse | Should -Be '62% session - 1 running: kh running checks'
+        Set-PulseClock 60
+        Get-UsagePulse | Should -BeNullOrEmpty -Because 'the last line was thirty minutes ago'
+        Set-PulseClock 90
+        Get-UsagePulse | Should -Be "still on, nothing new since $(Get-LocalClock 30) - 1 running"
+    }
+
+    # The 2026-10-22 rule holds for this line too: nothing running, nothing read.
+    It 'takes no reading for the still-on line while nothing runs, and says nothing is running' {
+        Mock -ModuleName Usage Get-UsageFleet { @() }
+        Mock -ModuleName Usage Get-UsageWindow { throw 'must not be read while nothing runs' }
+        Get-UsagePulse | Should -Be 'usage not read while nothing runs - nothing running'
+        Set-PulseClock 60
+        Get-UsagePulse | Should -Be "still on, nothing new since $(Get-LocalClock 0) - nothing running"
+        Should -Invoke -ModuleName Usage Get-UsageWindow -Times 0 -Exactly
+    }
+
+    It 'counts every running worker in the still-on line' {
+        Mock -ModuleName Usage Get-UsageFleet {
+            @(1..5 | ForEach-Object { New-FleetRow -Ticket "task-$_" })
+        }
+        Get-UsagePulse | Should -Not -BeNullOrEmpty
+        Set-PulseClock 60
+        $line = Get-UsagePulse
+        $line | Should -Be "still on, nothing new since $(Get-LocalClock 0) - 5 running"
+        $line.Contains("`n") | Should -BeFalse -Because 'the pulse is one line, hard cap'
+    }
+
+    It 'names the day as well when its last line was not today' {
+        $late = [datetime]::new(2026, 12, 12, 23, 30, 0)
+        $script:Start = [datetimeoffset]::new($late, [System.TimeZoneInfo]::Local.GetUtcOffset($late))
+        $script:Clock = $script:Start
+        Get-UsagePulse | Should -Not -BeNullOrEmpty
+        Set-PulseClock 60
+        Get-UsagePulse | Should -Be ("still on, nothing new since 23:30 on " +
+                                     "$($late.ToString('ddd d MMM')) - 1 running")
+    }
+
+    It 'speaks a real line, never a still-on line, on a first tick however late' {
+        Set-PulseClock 600
+        Get-UsagePulse | Should -Be '62% session - 1 running: kh working'
+    }
+}
+
 # A WEEKLY 5 READ AGAINST A SESSION 3 LOOKED LIKE A WRONG NUMBER, because the line named only the
 # driving window. Every case here goes through the real reader - the probe mocked at its boundary
 # and nothing above it - so the windows the line shows are the ones the reading saw.

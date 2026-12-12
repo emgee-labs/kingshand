@@ -27,8 +27,8 @@
 
   The RE-ARM section is the one that is about what ISN'T there. A background job belongs to the
   session that armed it, so a restart takes the usage pulse and every review-surface poll with it
-  while the things they were watching carry on - and both failures are invisible by construction.
-  A changed-only pulse that has stopped reads exactly like a pulse with nothing to say, and a
+  while the things they were watching carry on - and neither failure shows at once. A pulse that
+  has stopped reads like one with nothing to say until an hour passes with no still-on line, and a
   surface whose poll is gone reads exactly like a King who has not answered yet. Nothing about
   either is visible in the fleet, which is why they are printed rather than left to be remembered.
 
@@ -760,10 +760,10 @@ try {
 #
 #     A background job belongs to the session that armed it. A restart kills the
 #     usage pulse and every review-surface poll along with the worker waits, and
-#     unlike a dead worker neither leaves a mark: the pulse is changed-only, so one
-#     that has stopped is indistinguishable from one with nothing to say, and a
-#     surface whose poll is gone is indistinguishable from a King who has not
-#     answered yet. The King has twice reported the first as "no tokens, no
+#     unlike a dead worker neither leaves a mark at once: a pulse that has stopped is
+#     indistinguishable from one with nothing to say until a quiet hour passes with
+#     no still-on line, and a surface whose poll is gone is indistinguishable
+#     from a King who has not answered yet. The King has twice reported the first as "no tokens, no
 #     updates", which is what an invisible failure looks like from his side.
 #
 #     The worker waits are the third of the three and are deliberately NOT repeated
@@ -784,7 +784,7 @@ Add-Line '  Pulse: arm it once, as a harness-tracked background job:'
 # have a space in it - `C:\Users\John Smith\kingshand` is an ordinary place to keep a clone, and
 # unquoted it binds as two arguments and fails on a positional parameter. The failure is the one
 # this whole section exists against: the command errors at session open, the pulse is never armed,
-# and the silence that follows is indistinguishable from a changed-only pulse with nothing to say.
+# and the silence that follows is broken by no still-on line, ever - a reader has to notice that.
 # A quote inside the path is doubled for the same reason - it is the only other character that
 # could end the string early. One segment per Join-Path argument, so the path carries this system's
 # own separator: a backslash in it is a literal file name character on macOS and Linux.
@@ -798,9 +798,9 @@ $usageModule = if (-not [string]::IsNullOrWhiteSpace($env:KINGSHAND_HOME)) {
 }
 Add-Line "      Import-Module $usageModule"
 Add-Line '      Watch-UsagePulse'
-Add-Line '    It runs until the session ends rather than for a set number of ticks, and it speaks'
-Add-Line '    only when something has changed - so say in one line that it is on, because a quiet'
-Add-Line '    pulse and a dead one look the same from the outside.'
+Add-Line '    It runs until the session ends rather than for a set number of ticks. It speaks when'
+Add-Line '    something has changed, plus one still-on line after each quiet hour - so'
+Add-Line '    say in one line that it is on, because for that hour a quiet pulse and a dead one look the same.'
 Add-Line '    Whether to arm it at all is yours, from having read instructions.md above. Nothing'
 Add-Line '    here reads that file and nothing here decides it.'
 

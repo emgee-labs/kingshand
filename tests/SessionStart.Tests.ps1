@@ -1066,10 +1066,10 @@ Describe 'the digest says which version this installation is' {
 
 # --------------------------------------------------------------------------------------------
 # RE-ARM. A background job belongs to the session that armed it, so a restart takes the usage
-# pulse and every review-surface poll with it. Both failures are silent by construction: a
-# changed-only pulse that has stopped produces the same output as one with nothing to say -
-# nothing - and a surface whose poll is gone looks exactly like a King who has not answered yet.
-# Neither is visible in the fleet, which is why the digest has to carry them.
+# pulse and every review-surface poll with it. Neither failure shows at once: a pulse that has
+# stopped produces the same output as one with nothing to say - nothing - until a quiet hour
+# passes with no still-on line, and a surface whose poll is gone looks exactly like a King who
+# has not answered yet. Neither is visible in the fleet, which is why the digest has to carry them.
 # --------------------------------------------------------------------------------------------
 Describe 'the digest says how to re-arm the usage pulse' {
     BeforeAll { $script:Pulse = Get-Digest (New-Fixture 're-arm-pulse') }
@@ -1096,7 +1096,10 @@ Describe 'the digest says how to re-arm the usage pulse' {
     # who never saw it start cannot tell that from a pulse that never did.
     It 'asks for one line saying the pulse is on' {
         $script:Pulse | Should -Match 'say in one line that it is on'
-        $script:Pulse | Should -Match 'a quiet\s+pulse and a dead one look the same from the outside'
+        $script:Pulse | Should -Match 'plus one still-on line after each quiet hour'
+        $script:Pulse | Should -Match 'for that hour a quiet pulse and a dead one look the same'
+        $script:Pulse | Should -Not -Match 'speaks\s+only when something has changed' `
+            -Because 'the pulse also says a still-on line after each quiet hour'
     }
 
     # R-005, and it is the reason this is a printed command rather than a decision. instructions.md
@@ -1118,8 +1121,7 @@ Describe 'the digest says how to re-arm the usage pulse' {
     # `C:\Users\John Smith\kingshand` is an ordinary place to keep a clone, and unquoted the printed
     # path binds as two arguments - `Import-Module` fails on a positional parameter and names the
     # second half of the path. That error arrives at session open, the pulse is never armed, and
-    # because the pulse is changed-only the silence that follows is exactly what a working one
-    # produces. Driven by running the emitted line rather than by reading it: the block exists to be
+    # the silence that follows is exactly what a working pulse produces for up to an hour. Driven by running the emitted line rather than by reading it: the block exists to be
     # copied and run, so whether it runs is the only thing worth asserting about it.
     It 'emits a command that still runs when the installation root has a space in it' {
         $saved = $env:KINGSHAND_HOME
