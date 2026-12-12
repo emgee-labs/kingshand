@@ -63,8 +63,8 @@ Nothing is guarded by these digits - the refusal compares the exact figure, neve
 Three things it never does. It never invents a percentage: where nothing could be read at all the
 line opens `usage unknown` and says nothing more confident than that - the Hand's own rule for any
 figure [rule:claude/say-only-what-is-established]. It never invents a phase: a
-worker whose phase cannot be worked out is reported as `phase not known` rather than guessed at or
-quietly dropped. And it never narrates: apart from the still-on line below, it never speaks when
+stage it does not recognise is reported as `phase not known`, and a gate run it cannot read as
+`phase unreadable`, rather than guessed at or quietly dropped. And it never narrates: apart from the still-on line below, it never speaks when
 nothing has changed.
 
 **It takes no reading while no worker is running**, and the line says so -

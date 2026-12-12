@@ -5472,6 +5472,9 @@ Describe 'the skills are project-local and nothing reaches into the user profile
             Assert-Phrase -Text $v -Where 'the vigil skill' `
                 -Phrase ('**A gate that cannot be read says `phase unreadable`**, never the stage ' +
                          'it replaces.')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('a stage it does not recognise is reported as `phase not known`, and a ' +
+                         'gate run it cannot read as `phase unreadable`')
         }
 
         It 'says in CLAUDE.md that silence means a working pulse only for under an hour' {
