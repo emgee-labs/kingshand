@@ -61,7 +61,14 @@ BeforeAll {
             [pscustomobject]@{ ok = $script:ItemOk; text = ''; error = if ($script:ItemOk) { '' } else { 'tasks-axi exited 1.' } }
         }
         Mock -ModuleName CloseOut Remove-WorkerCopy {
-            [pscustomobject]@{ id = $WorkerId; outcome = 'removed'; removed = @("worker $WorkerId"); kept = @() }
+            [pscustomobject]@{
+                id = $WorkerId; outcome = 'removed'; removed = @("worker $WorkerId"); kept = @()
+                reviewer = [pscustomobject]@{ id = "$WorkerId-review"; status = 'removed'; detail = 'from the fake'; cleanup = $null }
+            }
+        }
+        Mock -ModuleName CloseOut Remove-ColdReviewer {
+            $status = if ($LeaveBecause) { 'left' } else { 'removed' }
+            [pscustomobject]@{ id = "$WorkerId-review"; status = $status; detail = $LeaveBecause; cleanup = $null }
         }
     }
 
@@ -98,6 +105,8 @@ BeforeAll {
         Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
         $R.itemClosed | Should -BeFalse
         $R.cleanup | Should -BeNullOrEmpty
+        $R.reviewer | Should -BeNullOrEmpty
+        Should -Invoke -ModuleName CloseOut Remove-ColdReviewer -Times 0 -Exactly
     }
 }
 
@@ -197,6 +206,8 @@ Describe 'a confirmed merge closes out' {
         }
         Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 1 -Exactly -ParameterFilter { $WorkerId -eq 'w1' -and $StatePath -eq $f.state }
         $r.cleanup.outcome | Should -Be 'removed'
+        $r.reviewer.status | Should -Be 'removed' -Because 'the cleanup''s own answer for the reviewer is passed through'
+        Should -Invoke -ModuleName CloseOut Remove-ColdReviewer -Times 0 -Exactly
         @($script:GhCalls) | Should -Be @(
             "pr merge $script:Url --merge",
             "pr view $script:Url --json state,mergedAt,mergeCommit")
@@ -217,6 +228,11 @@ Describe 'a confirmed merge closes out' {
         $r.outcome | Should -Be 'landed'
         $r.cleanupSkipped | Should -BeLike 'already cleaned up*'
         Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
+        # The worker's reviewer is still cleaned up: it was not part of the cleanup at ready.
+        Should -Invoke -ModuleName CloseOut Remove-ColdReviewer -Times 1 -Exactly -ParameterFilter {
+            $WorkerId -eq 'w1' -and $StatePath -eq $f.state -and -not $LeaveBecause
+        }
+        $r.reviewer.status | Should -Be 'removed'
     }
 
     It 'names an item tasks-axi would not close, and still records the confirmed merge' {
@@ -263,6 +279,10 @@ Describe 'a confirmed merge cleans up a worker that once parked only once its ho
         $r.cleanupSkipped | Should -BeLike 'parked on hold w1-decision, still open*'
         $r.cleanup | Should -BeNullOrEmpty
         Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 0 -Exactly
+        $r.reviewer.status | Should -Be 'left'
+        Should -Invoke -ModuleName CloseOut Remove-ColdReviewer -Times 1 -Exactly -ParameterFilter {
+            $LeaveBecause -eq 'its helper w1 was not cleaned up'
+        }
         Should -Invoke -ModuleName CloseOut Invoke-CloseOutTasksAxi -Times 1 -Exactly -ParameterFilter {
             ($Arguments -join ' ') -eq 'show w1-decision --full' -and $Root -eq $f.root
         }

@@ -1517,7 +1517,11 @@ the helper waiting on them:
 Complete-ColdReview -Worker "<id>" -Project "<project>"
 ```
 
-Then clean the reviewer up as Step 8b cleans up `review-only` work. **Never write the helper's
+Then clean the reviewer up as Step 8b cleans up `review-only` work, with `Remove-WorkerCopy` on
+`<id>-review`, so it does not hold a dispatch slot while its helper gates. **Its helper's cleanup is
+the backstop:** the helper's own cleanup at Step 8b, or close-out at Step 8a, cleans up a reviewer
+still there, and `bin\Teardown.psm1`'s header owns when the reviewer is left alone instead. **Never
+write the helper's
 result yourself**: a report with no verdict line is refused by name, and the fix is to prompt the
 reviewer to add one. A helper whose wait ended without a result has stopped by its brief, and reaches you as
 a blocker at Step 6.
@@ -1531,7 +1535,8 @@ $c = Start-ColdReview -Name "<review id>" -RepoPath "<repo>" -Base "<its target 
 ```
 
 It never skips - the King asked for it by name. Record it and arm its `worker` watch as above, and
-when it settles relay `data\<review id>\report.md` as findings. Nothing is pushed, posted or
+when it settles relay `data\<review id>\report.md` as findings, then clean it up as Step 8b cleans
+up `review-only` work - it has no helper to go with. Nothing is pushed, posted or
 commented: putting any of it on the pull request is a separate action hard rule 2 gates.
 
 **The reviewer's brief is composed from the block below and nothing else, and the checklist in it is
@@ -2815,7 +2820,9 @@ header owns what each outcome means.
 
 On `landed`, read `$c.itemError`, which names an item `tasks-axi` would not close, and
 `$c.cleanup`, which is `Remove-WorkerCopy`'s own answer and is read exactly as Step 8b says.
-Where `$c.cleanupSkipped` says the worker was already cleaned up, nothing more is owed here. **The
+Where `$c.cleanupSkipped` says the worker was already cleaned up, nothing more is owed here.
+`$c.reviewer` says what happened to the worker's cold reviewer; where it is `left` or `kept`, report
+its `.detail` with the rest of close-out. **The
 command reads the hold a worker's pointer names exactly as Step 8b does
 [rule:muster/teardown-open-hold], and cleans up only where that hold is closed** - a pointer is
 never cleared once set, so a hold answered long ago still names itself. Where it says the worker is
@@ -2912,6 +2919,7 @@ folders behind. A worker recorded with `checkout` goes through the same command,
 Import-Module $env:KINGSHAND_HOME\bin\Teardown.psm1 -Force
 $t = Remove-WorkerCopy -WorkerId "<worker id>"
 $t.outcome; $t.kept          # removed, or kept with the reason for each thing it left
+$t.reviewer.status           # its cold reviewer, cleaned up with it unless the header says not
 ```
 
 **`kept` is an answer to read, never one to force past.** Uncommitted changes, or a commit the
