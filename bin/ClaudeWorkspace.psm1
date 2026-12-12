@@ -34,8 +34,9 @@ Import-Module (Join-Path $PSScriptRoot 'Index.psm1')
 #   env                              the PowerShell tool switch, never a flag - see $script:WorkerEnv
 #
 # It must be written INTO THE WORKTREE, not the repo. A worktree is a fresh checkout with no
-# .claude directory of its own, and settings.local.json is untracked, so nothing carries across
-# from the main checkout.
+# .claude directory of its own, and settings.local.json is usually untracked, so nothing carries
+# across from the main checkout. Where a project does track it, the write replaces the tracked file
+# in the copy, and the record of what was written - see below - is what lets cleanup put it back.
 #
 # THE defaultMode GRANT NO LONGER TAKES EFFECT FROM THIS FILE. Claude Code's permission-modes
 # documentation: "If you set bypassPermissions in [.claude/settings.json or
@@ -89,8 +90,115 @@ function Set-WorkerWorkspaceSettings {
     }
 
     $target = Join-Path $claudeDir 'settings.local.json'
+    $record = Get-WorkerSettingsRecordPath -WorktreePath $WorktreePath
+    if ($record.ok) { Assert-WorkerSettingsRecordOwned -Path $record.path }
     $settings | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $target -Encoding utf8
+    if ($record.ok) {
+        $json = [ordered]@{
+            kind   = $script:SettingsRecordKind
+            file   = $script:SettingsRelativePath
+            sha256 = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+        } | ConvertTo-Json
+        [System.IO.File]::WriteAllText($record.path, $json)
+    }
     $target
+}
+
+# ---------------------------------------------------------------------------------------------
+# The record of what dispatch wrote, so cleanup can tell its own edit from the worker's.
+#
+# Where a project tracks .claude/settings.local.json, or neither tracks nor ignores it, the file
+# above reads as an uncommitted change and cleanup would keep every copy for it. So the writer keeps
+# the SHA-256 of the bytes it wrote, and Get-WorkerSettingsState answers whether the file still holds
+# exactly those bytes. Teardown.psm1's header owns what cleanup does with that answer.
+#
+# THE RECORD LIVES IN THE WORKTREE'S OWN ADMINISTRATIVE FOLDER under the repository's .git - never
+# in the working tree, where it would be one more change, and never beside the brief, which cleanup
+# never touches. git removes that folder with the worktree. It is written only for the root of a
+# linked worktree, so a directory that is not one - or sits inside some other repository - gets no
+# record and nothing is written into any .git. Without a record, cleanup keeps a copy whose settings
+# file reads as changed and says so.
+# ---------------------------------------------------------------------------------------------
+
+$script:SettingsRecordLeaf   = 'kingshand-settings-record.json'
+$script:SettingsRecordKind   = 'kingshand-worker-settings'
+$script:SettingsRelativePath = '.claude/settings.local.json'
+
+function Invoke-WorkspaceGit {
+    param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string[]]$Arguments)
+    $PSNativeCommandUseErrorActionPreference = $false
+    $out  = & git -C $Directory @Arguments 2>&1
+    $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    [pscustomobject]@{ ok = ($code -eq 0); text = ((@($out) | ForEach-Object { "$_" }) -join "`n").Trim() }
+}
+
+# Where the record for one worktree lives.
+#
+#   .ok     whether $WorktreePath is the root of a linked worktree and the path could be worked out
+#   .path   the record's path, or ''
+#   .error  why not, or ''
+function Get-WorkerSettingsRecordPath {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$WorktreePath)
+
+    $fail = { param($why) [pscustomobject]@{ ok = $false; path = ''; error = $why } }
+    if (-not (Test-Path -LiteralPath $WorktreePath -PathType Container)) { return & $fail "$WorktreePath is not a folder" }
+    $r = Invoke-WorkspaceGit -Directory $WorktreePath -Arguments @(
+        'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir')
+    if (-not $r.ok) { return & $fail "git could not read $WorktreePath - $($r.text)" }
+    $lines = @($r.text -split "`n" | ForEach-Object { $_.Trim() })
+    if ($lines.Count -ne 3) { return & $fail "git rev-parse in $WorktreePath answered $($lines.Count) lines, not 3" }
+    if (-not (Test-SamePath $lines[0] $WorktreePath)) { return & $fail "$WorktreePath is not the root of a checkout" }
+    if (Test-SamePath $lines[1] $lines[2]) { return & $fail "$WorktreePath is a main checkout, not a linked worktree" }
+    [pscustomobject]@{ ok = $true; path = (Join-Path (ConvertTo-NormalPath $lines[1]) $script:SettingsRecordLeaf); error = '' }
+}
+
+# Refuses to write over a file at the record's path that this module did not write.
+function Assert-WorkerSettingsRecordOwned {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $kind = $null
+    try { $kind = (Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).kind } catch { }
+    if ("$kind" -ne $script:SettingsRecordKind) {
+        throw ("$Path is there and is not a record this module wrote, so it is not overwritten and " +
+               "the worktree's settings file was not written.")
+    }
+}
+
+# Whether a worktree's .claude/settings.local.json is still exactly what dispatch wrote.
+#
+#   .state  as-written - the file holds the bytes the record names
+#           changed    - the record was read and the file differs from it, or is gone
+#           no-record  - there is no record, so nothing says what dispatch wrote
+#           unreadable - the record, or the file, could not be read
+#   .detail why, in words, for every state but as-written
+#
+# Never throws, and never answers as-written on a read that failed.
+function Get-WorkerSettingsState {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$WorktreePath)
+
+    $say = { param($state, $why) [pscustomobject]@{ state = $state; detail = $why } }
+    $where = Get-WorkerSettingsRecordPath -WorktreePath $WorktreePath
+    if (-not $where.ok) { return & $say 'unreadable' "the record's place could not be found - $($where.error)" }
+    if (-not (Test-Path -LiteralPath $where.path)) { return & $say 'no-record' "there is no record at $($where.path)" }
+    try { $rec = Get-Content -LiteralPath $where.path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+    catch { return & $say 'unreadable' "$($where.path) could not be read ($($_.Exception.Message))" }
+    $names = @(if ($rec -is [pscustomobject]) { $rec.PSObject.Properties.Name })
+    foreach ($k in 'kind', 'file', 'sha256') {
+        if ($names -notcontains $k) { return & $say 'unreadable' "$($where.path) has no '$k'" }
+    }
+    if ("$($rec.kind)" -ne $script:SettingsRecordKind -or "$($rec.file)" -ne $script:SettingsRelativePath -or
+        "$($rec.sha256)" -notmatch '^[0-9A-Fa-f]{64}$') {
+        return & $say 'unreadable' "$($where.path) is not a settings record this module wrote"
+    }
+    $file = Join-Path (Join-Path $WorktreePath '.claude') 'settings.local.json'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return & $say 'changed' "$file is gone" }
+    try { $now = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash }
+    catch { return & $say 'unreadable' "$file could not be read ($($_.Exception.Message))" }
+    if ($now -ne "$($rec.sha256)".ToUpperInvariant()) { return & $say 'changed' "$file differs from what dispatch wrote" }
+    & $say 'as-written' ''
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -903,7 +1011,8 @@ function Stop-CheckoutWorker {
     }
 }
 
-Export-ModuleMember -Function Set-WorkerWorkspaceSettings, Grant-ClaudeFolderTrust,
+Export-ModuleMember -Function Set-WorkerWorkspaceSettings, Get-WorkerSettingsRecordPath,
+                              Get-WorkerSettingsState, Grant-ClaudeFolderTrust,
                               Resolve-WorkerClaudeFolderEdit,
                               Get-CheckoutSettingsRecordPath, New-CheckoutSettingsPlan,
                               Set-CheckoutWorkerSettings, Read-CheckoutSettingsRecord,
