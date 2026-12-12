@@ -92,8 +92,9 @@ still on, nothing new since 14:05 - 2 running
 It names the local time of the last real line - with the day, where that was not today - and how
 many workers are running, `nothing running`, or `running count unknown`. A pulse that has died
 and a pulse with nothing to say both print nothing, and the King read that silence as breakage
-three times; one line an hour is what tells them apart. So **a silent interval under an hour is the pulse working, and an hour with
-no line at all is a pulse that has stopped** - re-arm it as `## Arming it` says.
+three times; one line an hour is what tells them apart. So **a silent interval under an hour is
+the pulse working, and an hour with no line at all is a pulse that has stopped** - re-arm it as
+`## Arming it` says.
 
 A still-on line is not a change. It moves only the quiet hour's clock, never what the pulse compares
 against, so a real change after it still speaks at once - and every real change speaks at once

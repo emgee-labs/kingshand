@@ -1789,7 +1789,9 @@ Describe 'The running count comes from the liveness reader, and unknown is never
         @{ read = 'server'; why = "herdr's server could not be read" }
         @{ read = 'agents'; why = "herdr's agent list could not be read" }
     ) {
-        Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer -State 'unknown' -Read $read -Evidence 'forced' }
+        Mock -ModuleName Usage Get-HerdrLiveness {
+            New-LivenessAnswer -State 'unknown' -Read $read -Evidence 'forced'
+        }
         Get-UsagePulse | Should -Be "62% session - running count unknown: $why"
         Should -Invoke -ModuleName Usage Get-UsageFleet -Times 0 -Exactly
     }
@@ -1819,7 +1821,8 @@ Describe 'The running count comes from the liveness reader, and unknown is never
     It 'speaks when the count is lost, and again when it comes back' {
         Get-UsagePulse | Should -Be '62% session - 1 running: kh working'
         Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer -State 'unknown' -Read 'agents' }
-        Get-UsagePulse | Should -Be "62% session - running count unknown: herdr's agent list could not be read"
+        Get-UsagePulse |
+            Should -Be "62% session - running count unknown: herdr's agent list could not be read"
         Get-UsagePulse | Should -BeNullOrEmpty -Because 'still unknown is nothing new'
         Mock -ModuleName Usage Get-HerdrLiveness { New-LivenessAnswer }
         Get-UsagePulse | Should -Be '62% session - 1 running: kh working'
