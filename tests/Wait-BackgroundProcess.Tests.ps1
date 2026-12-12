@@ -206,6 +206,80 @@ Describe 'Wait-BackgroundProcess - failed' {
     }
 }
 
+Describe 'Wait-BackgroundProcess - a process that exits' {
+    # A short job that writes its ready line and exits cleanly between two checks succeeded. The
+    # interval is longer than the job, so its ready line and its exit both land inside one.
+    It 'is ready when the ready line was written and the process exited 0 inside one interval' {
+        $d = New-WaitDir
+        $log = Join-Path $d 'job.log'
+        $p = Start-FakeProcess ("Add-Content -LiteralPath '$log' 'building'; Start-Sleep 1; " +
+                                "Add-Content -LiteralPath '$log' 'compiled successfully'; exit 0")
+        $w = Invoke-Wait @{ LogPath = $log; ReadyPattern = 'compiled successfully'; ProcessId = $p.Id
+                            IntervalSeconds = 8; TimeoutSeconds = 60 }
+        $w.exit            | Should -Be 0
+        $w.result.outcome  | Should -Be 'ready'
+        $w.result.reason   | Should -Be 'pattern'
+        $w.result.exitCode | Should -Be 0
+        $w.result.checks   | Should -Be 2
+        $w.result.line     | Should -BeLike '*exited with exit code 0*'
+    }
+
+    # A server that printed ready and then crashed has failed, whatever it said first.
+    It 'fails when the ready line was written and the process then exited non-zero' {
+        $d = New-WaitDir
+        $log = Join-Path $d 'job.log'
+        $p = Start-FakeProcess ("Add-Content -LiteralPath '$log' 'compiled successfully'; " +
+                                "Start-Sleep 1; Add-Content -LiteralPath '$log' 'segfault'; exit 3")
+        $w = Invoke-Wait @{ LogPath = $log; ReadyPattern = 'compiled successfully'; ProcessId = $p.Id
+                            IntervalSeconds = 8; TimeoutSeconds = 60 }
+        $w.exit            | Should -Be 1
+        $w.result.outcome  | Should -Be 'failed'
+        $w.result.reason   | Should -Be 'process-exited'
+        $w.result.exitCode | Should -Be 3
+        $w.result.evidence | Should -BeLike '*segfault*'
+    }
+
+    It 'fails when the process exited 0 without ever writing the ready line' {
+        $d = New-WaitDir
+        $log = Join-Path $d 'job.log'
+        $p = Start-FakeProcess "Add-Content -LiteralPath '$log' 'building'; Start-Sleep 1; exit 0"
+        $w = Invoke-Wait @{ LogPath = $log; ReadyPattern = 'compiled successfully'; ProcessId = $p.Id
+                            IntervalSeconds = 8; TimeoutSeconds = 60 }
+        $w.exit            | Should -Be 1
+        $w.result.outcome  | Should -Be 'failed'
+        $w.result.reason   | Should -Be 'process-exited'
+        $w.result.exitCode | Should -Be 0
+    }
+
+    # A process gone before the wait began leaves no handle to read its exit code from, which is
+    # how an unreadable exit code is forced here. The ready line alone does not make it ready.
+    It 'is unreadable, never ready, when the ready line is there but the exit code cannot be read' {
+        $d = New-WaitDir
+        $log = Join-Path $d 'job.log'
+        $p = Start-FakeProcess "Add-Content -LiteralPath '$log' 'compiled successfully'; exit 0"
+        $p.WaitForExit()
+        $w = Invoke-Wait @{ LogPath = $log; ReadyPattern = 'compiled successfully'; ProcessId = $p.Id }
+        $w.exit            | Should -Be 3
+        $w.result.outcome  | Should -Be 'unreadable'
+        $w.result.reason   | Should -Be 'exit-code-unreadable'
+        $w.result.exitCode | Should -BeNullOrEmpty
+        $w.result.line     | Should -BeLike '*could not be read*'
+    }
+
+    # The last read at the exit still looks for a crash, and a crash line beats the ready line.
+    It 'fails on a failure line written alongside the ready line before a clean exit' {
+        $d = New-WaitDir
+        $log = Join-Path $d 'job.log'
+        $p = Start-FakeProcess ("Add-Content -LiteralPath '$log' 'compiled successfully'; " +
+                                "Add-Content -LiteralPath '$log' 'FATAL ERROR: gone'; exit 0")
+        $p.WaitForExit()
+        $w = Invoke-Wait @{ LogPath = $log; ReadyPattern = 'compiled successfully'; ProcessId = $p.Id }
+        $w.result.outcome  | Should -Be 'failed'
+        $w.result.reason   | Should -Be 'failure-pattern'
+        $w.result.evidence | Should -BeLike '*FATAL ERROR*'
+    }
+}
+
 Describe 'Wait-BackgroundProcess - timed-out' {
     It 'times out at the limit, saying how long and what the log last said' {
         $d = New-WaitDir
