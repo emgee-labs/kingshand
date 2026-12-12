@@ -773,6 +773,38 @@ Describe 'merging on the forge is a per-repository permission, off unless declar
             -Phrase 'never merge it to make it true'
     }
 
+    # A forge merge once failed and close-out carried on: the worker was cleaned up and the work
+    # marked done as if it had merged. The read-back is the condition, and the command enforces it.
+    It 'Step 8a makes the forge read-back the condition for landed' {
+        $step = Get-MusterStep 'Step 8a'
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase ('**The pull request read back from the forge as merged is the condition for ' +
+                     '`landed`, and nothing else is** - not the merge command''s exit code, not ' +
+                     'what it printed, and not the user''s word alone.')
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase '$c = Complete-MergeCloseOut -WorkerId "<id>" -PullRequest "<full https:// URL>" -Merge $m'
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase ('**Any outcome but `landed` stops close-out where it is**: `merge-failed`, ' +
+                     '`still-open`,')
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase ('never set the stage, close the item or clean up by hand to finish what the ' +
+                     'command refused')
+        $step.Contains("Set-CrewStage -State `$s -WorkerId `"<id>`" -Stage 'landed'") |
+            Should -BeFalse -Because 'landed is set by the command that confirmed the merge, never by hand here'
+    }
+
+    It 'every other mention of the read-back points at Step 8a' {
+        $nw = Get-DocText (Join-Path $script:Root '.claude\skills\nights-watch\SKILL.md')
+        Assert-Phrase -Text $nw -Where 'the nights-watch skill' `
+            -Phrase ('**A merge call is not a merge.** Close it out only through ' +
+                     '`Complete-MergeCloseOut -Merge $m`')
+        Assert-Phrase -Text (Get-HandSection 'Tooling') -Where 'the CLAUDE.md tooling table' `
+            -Phrase ('| `bin\CloseOut.psm1` | close-out after a forge merge: the merge call, the ' +
+                     'read-back of the pull request that is the only proof it merged')
+        Assert-Phrase -Text (Get-MusterStep 'Step 8b') -Where 'muster Step 8b' `
+            -Phrase 'A merge that was attempted and not confirmed stops close-out before this step'
+    }
+
     It 'the import skill defaults it off and never proposes it' {
         Assert-Phrase -Text (Get-DocText $script:ImportMd) -Where 'the import skill' `
             -Phrase ('**Default it off, never propose it, and write it only where the user ' +
@@ -2832,7 +2864,8 @@ Describe 'muster keeps the backlog current across the whole lifecycle' {
             -Phrase ('Leave the item open at `ready`. Nothing has landed yet, and an item closed ' +
                      'here would report a merge the user has not made.')
         Assert-Phrase -Text $step -Where 'muster Step 8a' `
-            -Phrase 'close the backlog item in the same breath'
+            -Phrase ('only on a confirmed merge, sets `landed`, closes the backlog item with the ' +
+                     'pull request, and runs the cleanup')
     }
 
     It 'every backlog command in muster runs from $env:KINGSHAND_HOME' {

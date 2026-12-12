@@ -284,7 +284,10 @@ Describe 'a merge happens only under every floor' {
         $script:Merged = $null
         Mock -ModuleName NightsWatch Invoke-WatchGh { $script:Merged = $Arguments; [pscustomobject]@{ ok = $true; text = 'merged'; error = '' } }
         $r = Invoke-WatchMerge -Verdict $v -Strategy 'merge'
-        $r.merged | Should -BeTrue
+        $r.callOk | Should -BeTrue
+        $r.pullRequest | Should -Be 'https://github.com/acme/acme-api/pull/7'
+        # The call is not the merge: nothing on this result claims the pull request merged.
+        $r.PSObject.Properties.Name | Should -Not -Contain 'merged'
         @($script:Merged) | Should -Be @('pr', 'merge', 'https://github.com/acme/acme-api/pull/7', '--merge',
                                          '--match-head-commit', $script:Sha)
     }
