@@ -2786,6 +2786,11 @@ nothing restricts `+merge` to a GitHub-hosted project - an Azure DevOps or other
 improvise another route, and in particular do not fall back to a web API or a raw git push to the
 default branch.
 
+**The read-back below is GitHub-only too.** Where `gh` cannot read the pull request - a forge
+other than GitHub - `Complete-MergeCloseOut` comes back `unreadable` even when the user merged it,
+**and close-out stops there and is reported as the user's to finish.** Do not set the stage, close
+the item or clean up by hand on your own reading.
+
 Then close it out exactly as the user-merged path below does, passing `-Merge $m`.
 
 Close out to `landed` when the pull request has been merged on the forge - either the user tells
