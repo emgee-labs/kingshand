@@ -794,6 +794,9 @@ Describe 'merging on the forge is a per-repository permission, off unless declar
                      'request - a forge other than GitHub - `Complete-MergeCloseOut` comes back ' +
                      '`unreadable` even when the user merged it, **and close-out stops there and is ' +
                      'reported as the user''s to finish.**')
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase ('Where it says the worker is parked on a hold, go to Step 8b and read that ' +
+                     'hold: still open, the worker goes to Step 6; closed, Step 8b cleans it up')
         $step.Contains("Set-CrewStage -State `$s -WorkerId `"<id>`" -Stage 'landed'") |
             Should -BeFalse -Because 'landed is set by the command that confirmed the merge, never by hand here'
     }
