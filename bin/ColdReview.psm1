@@ -53,6 +53,14 @@ $script:ResultHeading  = '# Cold review result'
 $script:StageHeading   = '# Cold review request - what was asked'
 $script:TemplateMarker = '<!-- cold-review-brief -->'
 
+# The id a helper's cold reviewer is dispatched and recorded under. Composed here and nowhere else,
+# so cleanup finds the reviewer's crew record by the same name Start-ColdReview gave it.
+function Get-ColdReviewerId {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Worker)
+    "$Worker-review"
+}
+
 function Test-ColdReviewId {
     param([string]$Id)
     $Id -and $Id.Trim() -eq $Id -and $Id -notin @('.', '..') -and
@@ -495,7 +503,7 @@ function Start-ColdReview {
                 line = "SKIPPED cold review of $Worker - $($decision.reason) The helper's wait ends on it."
             }
         }
-        $id     = "$Worker-review"
+        $id     = Get-ColdReviewerId -Worker $Worker
         $source = if ($RequestPath) { @{ RequestPath = $RequestPath } }
                   else { @{ BriefPath = (Join-Path $workerDir 'brief.md') } }
     } else {
@@ -562,7 +570,7 @@ function Complete-ColdReview {
     if (-not (Test-ColdReviewId $Worker)) { throw "'$Worker' is not a worker id that can name a directory." }
     $DataPath  = Resolve-IndexDataPath -DataPath $DataPath
     $workerDir = Join-Path $DataPath $Worker
-    $reviewDir = Join-Path $DataPath "$Worker-review"
+    $reviewDir = Join-Path $DataPath (Get-ColdReviewerId -Worker $Worker)
     $report    = Join-Path $reviewDir 'report.md'
     $request   = Join-Path $reviewDir 'read-first' 'request.md'
 
@@ -601,5 +609,70 @@ function Complete-ColdReview {
     [pscustomobject]@{ verdict = $verdict; head = $head; resultPath = $path }
 }
 
+# Whether a reviewer's findings have been handed back to its helper - the one thing that must be
+# true before the reviewer may be cleaned up. Reads two lines this module wrote and nothing else:
+# the `head:` line of the reviewer's staged request, and the `head:` and `verdict:` lines of the
+# helper's result. Both directories come from the crew records' own brief paths, never from a name.
+#
+# .status  handed-back | not-handed-back | unreadable
+# .detail  one line saying what was read
+#
+# handed-back needs the result to name the staged commit and a reviewer's verdict - clear or
+# findings. A skip, or a result for another commit, is a result the reviewer never handed back.
+# A staged request missing or not this module's, or a file that cannot be read, is unreadable:
+# nothing then ties the reviewer to the commit it was reviewing.
+function Get-ColdReviewHandBack {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$WorkerDirectory,
+        [Parameter(Mandatory)][string]$ReviewDirectory
+    )
+    $answer  = {
+        param([string]$Status, [string]$Detail)
+        [pscustomobject]@{ status = $Status; detail = $Detail }
+    }
+    $request = Join-Path $ReviewDirectory 'read-first' 'request.md'
+    $result  = Join-Path $WorkerDirectory $script:ResultLeaf
+
+    if (-not (Test-Path -LiteralPath $request -PathType Leaf)) {
+        return & $answer 'unreadable' "no staged review request is at $request"
+    }
+    try { $req = @(Get-Content -LiteralPath $request -ErrorAction Stop) } catch {
+        return & $answer 'unreadable' "the staged review request could not be read ($($_.Exception.Message))"
+    }
+    $head = $null
+    if ($req.Count -gt 0 -and $req[0] -ceq $script:StageHeading) {
+        foreach ($l in $req) { if ($l -cmatch '^head: ([0-9a-f]{40})$') { $head = $Matches[1]; break } }
+    }
+    if (-not $head) {
+        return & $answer 'unreadable' "$request is not a staged cold review naming a commit"
+    }
+
+    if (-not (Test-Path -LiteralPath $result -PathType Leaf)) {
+        return & $answer 'not-handed-back' "no result has been handed back for $($head.Substring(0, 12))"
+    }
+    try { $res = @(Get-Content -LiteralPath $result -ErrorAction Stop) } catch {
+        return & $answer 'unreadable' "the handed-back result could not be read ($($_.Exception.Message))"
+    }
+    if ($res.Count -eq 0 -or $res[0] -cne $script:ResultHeading) {
+        return & $answer 'unreadable' "$result does not open with '$($script:ResultHeading)'"
+    }
+    $gotHead = $null; $verdict = $null
+    foreach ($l in $res) {
+        if (-not $gotHead -and $l -cmatch '^head: ([0-9a-f]{40})$') { $gotHead = $Matches[1] }
+        if (-not $verdict -and $l -cmatch '^verdict: (clear|findings|skipped)$') { $verdict = $Matches[1] }
+    }
+    $short = $head.Substring(0, 12)
+    if ($gotHead -cne $head) {
+        return & $answer 'not-handed-back' "the result handed back is for another commit, not $short"
+    }
+    if ($verdict -notin @('clear', 'findings')) {
+        $said = if ($verdict) { $verdict } else { 'no verdict' }
+        return & $answer 'not-handed-back' "the result for $short carries $said, not a reviewer's verdict"
+    }
+    & $answer 'handed-back' "its findings ($verdict) were handed back for $short"
+}
+
 Export-ModuleMember -Function Get-ColdReviewDecision, New-ColdReviewStage, Start-ColdReview,
-                              Complete-ColdReview, Read-ColdReviewRequest, Resolve-ColdReviewProject
+                              Complete-ColdReview, Read-ColdReviewRequest, Resolve-ColdReviewProject,
+                              Get-ColdReviewerId, Get-ColdReviewHandBack

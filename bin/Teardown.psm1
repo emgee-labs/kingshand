@@ -77,6 +77,17 @@ Set-StrictMode -Version Latest
 # A worker recorded with `checkout` has no copy: it goes to Stop-CheckoutWorker in
 # ClaudeWorkspace.psm1 and nothing here runs on it.
 #
+# A HELPER'S COLD REVIEWER GOES WITH IT. Every committed change is reviewed by a second worker
+# recorded as ColdReview.psm1's Get-ColdReviewerId names it, with its own copy and agent, and
+# nothing else ever cleans that reviewer up: left behind, it sits idle holding a dispatch slot.
+# So once Remove-WorkerCopy has removed a helper, it runs Remove-ColdReviewer on it, and
+# Complete-MergeCloseOut runs Remove-ColdReviewer itself for a helper already cleaned up before the
+# merge. The reviewer is found from the crew record under that id and nothing else, never from a
+# folder name, and is cleaned through this same order with every refusal above. It is left alone,
+# with its reason, while its findings have not been handed back to the helper - a reviewer is never
+# cleaned up before that - while herdr reports its agent anything but idle or done, and while herdr
+# cannot be read, because a state that could not be read is never taken for a finished one.
+#
 # WHAT "KINGSHAND DISPATCHED IT" MEANS. A folder under a registered project's .claude\worktrees is
 # kingshand's when its name is a crew.json worker id or data\<name>\brief.md exists - crew.json alone
 # is not enough, because older dispatches were not always recorded there. Anything else in that
@@ -100,6 +111,7 @@ Import-Module (Join-Path $PSScriptRoot 'ClaudeWorkspace.psm1')
 Import-Module (Join-Path $PSScriptRoot 'GateRun.psm1')
 Import-Module (Join-Path $PSScriptRoot 'NightsWatch.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Index.psm1')
+Import-Module (Join-Path $PSScriptRoot 'ColdReview.psm1')
 
 # The label New-HerdrPane gives every workspace dispatch creates.
 $script:WorkspaceLabel = 'kingshand'
@@ -714,12 +726,14 @@ function Invoke-CopyTeardown {
     & $result $gone
 }
 
-# Tears one recorded worker down, in the order this module's header owns, and records it.
+# Tears one recorded worker down, in the order this module's header owns, and records it - and then
+# its cold reviewer, as the header says.
 #
 #   .id        the worker
 #   .outcome   removed - the copy and its panes are gone; kept - something stopped it, see .kept
 #   .removed   what went: worker, panes, workspace, copy, branch
 #   .kept      what stayed, each with .what and .why
+#   .reviewer  Remove-ColdReviewer's answer for this worker's cold reviewer
 #
 # Throws only for a worker crew.json does not know. Everything else is an answer.
 function Remove-WorkerCopy {
@@ -729,6 +743,101 @@ function Remove-WorkerCopy {
         # The crew record. Every real caller takes the installation's own; tests point it elsewhere.
         [string]$StatePath = (Get-TeardownDefaultPath 'state\crew.json')
     )
+
+    $r = Remove-OneWorkerCopy -WorkerId $WorkerId -StatePath $StatePath
+    $leave = if ($r.outcome -eq 'removed') { '' }
+             else { "its helper $WorkerId was kept, so the reviewer stays with it" }
+    $r | Add-Member -NotePropertyName reviewer -NotePropertyValue (
+        Remove-ColdReviewer -WorkerId $WorkerId -StatePath $StatePath -LeaveBecause $leave)
+    $r
+}
+
+# Cleans up one helper's cold reviewer, as this module's header says, through the same teardown its
+# helper had. Run by Remove-WorkerCopy once the helper is removed, and by Complete-MergeCloseOut for
+# a helper already cleaned up.
+#
+#   .id       the reviewer's id, as Get-ColdReviewerId names it
+#   .status   none            no reviewer is recorded for this helper
+#             already-removed the reviewer's record says its cleanup already finished
+#             removed         the reviewer's copy is gone; .cleanup says what went
+#             kept            the teardown refused something; .cleanup.kept says what and why
+#             left            nothing was touched, and .detail says why
+#   .detail   one line saying what happened
+#   .cleanup  the teardown's own answer, or $null where it did not run
+#
+# Throws only for a helper crew.json does not know.
+function Remove-ColdReviewer {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$WorkerId,
+        [string]$StatePath = (Get-TeardownDefaultPath 'state\crew.json'),
+        # Why the reviewer must be left exactly as it is - its helper was not cleaned up. Every
+        # caller whose helper did go passes nothing, which is the ordinary case.
+        [string]$LeaveBecause = ''
+    )
+
+    $state = Import-CrewState -Path $StatePath
+    $rec = Get-CrewWorker -State $state -WorkerId $WorkerId
+    if (-not $rec) { throw "Worker '$WorkerId' is not in $StatePath, so there is no reviewer recorded for it." }
+
+    $rid = Get-ColdReviewerId -Worker $WorkerId
+    $say = {
+        param([string]$Status, [string]$Detail, $Cleanup = $null)
+        [pscustomobject]@{ id = $rid; status = $Status; detail = $Detail; cleanup = $Cleanup }
+    }
+    $rv = Get-CrewWorker -State $state -WorkerId $rid
+    if (-not $rv) { return & $say 'none' "no cold reviewer is recorded for $WorkerId" }
+    if ("$(Get-TeardownField $rv 'torn_down_at')") {
+        return & $say 'already-removed' "$rid was already cleaned up at $(Get-TeardownField $rv 'torn_down_at')"
+    }
+    if ($LeaveBecause) { return & $say 'left' "$rid left alone: $LeaveBecause" }
+
+    $helperBrief = "$(Get-TeardownField $rec 'brief')"
+    $reviewBrief = "$(Get-TeardownField $rv 'brief')"
+    if (-not $helperBrief -or -not $reviewBrief) {
+        return & $say 'left' "$rid left alone: a crew record names no brief, so nothing says where its result is"
+    }
+    $hb = Get-ColdReviewHandBack -WorkerDirectory (Split-Path -Parent $helperBrief) `
+                                 -ReviewDirectory (Split-Path -Parent $reviewBrief)
+    if ($hb.status -eq 'unreadable') {
+        return & $say 'left' ("$rid left alone: whether its findings were handed back could not be " +
+                              "read ($($hb.detail))")
+    }
+    if ($hb.status -ne 'handed-back') {
+        return & $say 'left' "$rid left alone: $($hb.detail), and a reviewer is never cleaned up before that"
+    }
+
+    $live = $null
+    try { $live = Get-HerdrLiveness } catch {
+        $live = [pscustomobject]@{ state = 'unknown'; workers = @(); evidence = $_.Exception.Message }
+    }
+    if ($live.state -eq 'unknown') {
+        return & $say 'left' "$rid left alone: its state could not be read - $($live.evidence)"
+    }
+    $copy = ConvertTo-TeardownPath "$(Get-TeardownField $rv 'worktree')"
+    if (-not $copy) { return & $say 'left' "$rid left alone: its crew record names no copy" }
+    $inCopy = @($live.workers | Where-Object { Test-TeardownPathWithin "$(Get-TeardownField $_ 'cwd')" $copy })
+    foreach ($a in $inCopy) {
+        $status = "$(Get-TeardownField $a 'agent_status')"
+        if (-not $status) {
+            return & $say 'left' ("$rid left alone: its state could not be read - herdr lists its " +
+                                  'agent with no status')
+        }
+        if ($status -notin @('idle', 'done')) {
+            return & $say 'left' "$rid left alone: it is still working - herdr reports it $status"
+        }
+    }
+
+    $t = Remove-OneWorkerCopy -WorkerId $rid -StatePath $StatePath
+    if ($t.outcome -eq 'removed') { return & $say 'removed' "$rid cleaned up: $(@($t.removed) -join ', ')" $t }
+    $why = @($t.kept | ForEach-Object { "$($_.what): $($_.why)" }) -join '; '
+    & $say 'kept' "$rid kept: $why" $t
+}
+
+# One recorded worker torn down and recorded, and nothing else - Remove-WorkerCopy's own work before
+# its reviewer, and the reviewer's own teardown.
+function Remove-OneWorkerCopy {
+    param([Parameter(Mandatory)][string]$WorkerId, [Parameter(Mandatory)][string]$StatePath)
 
     $state = Import-CrewState -Path $StatePath
     $rec = Get-CrewWorker -State $state -WorkerId $WorkerId
@@ -1474,5 +1583,5 @@ function Suspend-Worker {
     [pscustomobject]$out
 }
 
-Export-ModuleMember -Function Remove-WorkerCopy, Get-WorkerLeftovers, Format-WorkerLeftovers,
-                              Invoke-WorkerSweep, Suspend-Worker
+Export-ModuleMember -Function Remove-WorkerCopy, Remove-ColdReviewer, Get-WorkerLeftovers,
+                              Format-WorkerLeftovers, Invoke-WorkerSweep, Suspend-Worker

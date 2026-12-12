@@ -908,6 +908,323 @@ Describe 'Remove-WorkerCopy' {
     }
 }
 
+# Every committed change gets a cold reviewer, recorded as `<id>-review` with its own copy and
+# agent. These run the real cleanup and the real close-out against real git, with herdr faked and
+# the forge and the queue answered at close-out's own boundaries.
+Describe 'the cold reviewer goes with its helper' {
+    BeforeAll {
+        Import-Module "$PSScriptRoot\..\bin\ColdReview.psm1" -Force
+        Import-Module "$PSScriptRoot\..\bin\CloseOut.psm1" -Force
+
+        # A helper whose change was pushed and reviewed cold: the reviewer staged by the cold
+        # review's own call, its copy cut from the commit under review the way dispatch cuts it, and
+        # recorded as `<id>-review`. -HandBack writes the reviewer's findings and hands them back
+        # through Complete-ColdReview, as the Hand does once the reviewer settles.
+        function New-ReviewedHelper {
+            param($F, [string]$Name, [switch]$HandBack, [string]$PaneId = '')
+            $helper = New-WorkerCopy $F $Name -Push -PaneId $PaneId
+            $brief = Join-Path $F.data "$Name\brief.md"
+            Set-Content -LiteralPath $brief -Value @("# $Name", '', '## Goal', 'A change.', '',
+                                                     '## Requirements', '1. It works.')
+            $sha = "$(Invoke-Git $helper rev-parse HEAD)".Trim()
+            $reviewDir = Join-Path $F.data "$Name-review"
+            $null = New-ColdReviewStage -Name "$Name-review" -ReviewDirectory $reviewDir -RepoPath $F.repo `
+                        -Base 'main' -Head $sha -BriefPath $brief
+            $reviewer = New-CommitBaseCopy $F "$Name-review" -From $sha
+            if ($HandBack) { Complete-Review $F $Name }
+            [pscustomobject]@{ id = $Name; rid = "$Name-review"; helper = $helper; reviewer = $reviewer; sha = $sha }
+        }
+        function Complete-Review {
+            param($F, [string]$Name)
+            $reviewDir = Join-Path $F.data "$Name-review"
+            $report = Join-Path $reviewDir 'report.md'
+            Set-Content -LiteralPath $report -Value @('# Findings', '', 'verdict: clear')
+            $staged = (Get-Item -LiteralPath (Join-Path $reviewDir 'read-first\request.md')).LastWriteTimeUtc
+            (Get-Item -LiteralPath $report).LastWriteTimeUtc = $staged.AddMinutes(1)
+            $null = Complete-ColdReview -Worker $Name -DataPath $F.data 3>$null
+        }
+        # The reviewer's agent, live in its own copy, in the state herdr reports.
+        function Add-ReviewerAgent {
+            param($W, [string]$Status)
+            Add-FakePane -PaneId "p-$($W.rid)" -Cwd $W.reviewer -Workspace "ws-$($W.rid)" -Agent $W.rid
+            $script:Herdr.agents[$script:Herdr.agents.Count - 1] |
+                Add-Member -NotePropertyName agent_status -NotePropertyValue $Status
+        }
+        function Get-Record { param($F, [string]$Id) (Import-CrewState -Path $F.state).workers[$Id] }
+        function Test-TornDown {
+            param($F, [string]$Id)
+            $rec = Get-Record $F $Id
+            [bool]($rec.ContainsKey('torn_down_at') -and "$($rec.torn_down_at)")
+        }
+    }
+
+    BeforeEach {
+        Reset-FakeHerdr
+        Mock -ModuleName Teardown Get-HerdrLiveness { Get-FakeLiveness }
+        Mock -ModuleName Teardown Get-HerdrPaneInventory { Get-FakeInventory 'panes' }
+        Mock -ModuleName Teardown Get-HerdrWorkspaceInventory { Get-FakeInventory 'workspaces' }
+        Mock -ModuleName Teardown Remove-HerdrPane {
+            $gone = @($script:Herdr.panes | Where-Object { $_.pane_id -eq $PaneId })
+            foreach ($g in $gone) { $null = $script:Herdr.panes.Remove($g) }
+        }
+        Mock -ModuleName Teardown Remove-HerdrWorkspace {
+            $gone = @($script:Herdr.workspaces | Where-Object { $_.workspace_id -eq $WorkspaceId })
+            foreach ($g in $gone) { $null = $script:Herdr.workspaces.Remove($g) }
+        }
+        Mock -ModuleName Teardown Stop-HerdrAgent {
+            $script:Herdr.stops.Add($Name)
+            $gone = @($script:Herdr.agents | Where-Object { $_.name -eq $Name })
+            foreach ($g in $gone) { $null = $script:Herdr.agents.Remove($g) }
+            [pscustomobject]@{ stopped = $true; paneId = 'p1'; refused = ''; promptBox = '' }
+        }
+        $script:Url = 'https://github.com/acme/acme-api/pull/7'
+        Mock -ModuleName CloseOut Invoke-CloseOutGh {
+            $body = @{ state = 'MERGED'; mergedAt = '2026-01-02T03:04:05Z'; mergeCommit = @{ oid = ('b' * 40) } }
+            [pscustomobject]@{ ok = $true; text = ($body | ConvertTo-Json -Depth 4); error = '' }
+        }
+        Mock -ModuleName CloseOut Invoke-CloseOutTasksAxi { [pscustomobject]@{ ok = $true; text = ''; error = '' } }
+        $script:F = New-Fixture
+    }
+
+    # Verify first: what a merge close-out does to the reviewer. Before this change the helper went
+    # and the reviewer's agent, pane, copy, branch and record all stayed.
+    It 'a merge close-out cleans up the helper''s reviewer as well - agent, pane, copy, branch and record' {
+        $w = New-ReviewedHelper $script:F 'w-rv' -HandBack
+        Add-FakePane -PaneId 'p21' -Cwd $w.reviewer -Workspace 'w21' -Agent 'w-rv-review'
+        $script:Herdr.agents[0] | Add-Member -NotePropertyName agent_status -NotePropertyValue 'idle'
+
+        $c = Complete-MergeCloseOut -WorkerId $w.id -PullRequest $script:Url -StatePath $script:F.state -Root $script:F.root
+
+        $c.outcome | Should -Be 'landed'
+        $c.cleanup.outcome | Should -Be 'removed'
+        $c.reviewer.status | Should -Be 'removed'
+        $c.reviewer.id | Should -Be 'w-rv-review'
+        $script:Herdr.stops | Should -Be @('w-rv-review')
+        @($script:Herdr.panes).Count | Should -Be 0
+        Test-Path -LiteralPath $w.reviewer | Should -BeFalse
+        Invoke-Git $script:F.repo branch --list 'worktree-w-rv-review' | Should -BeNullOrEmpty
+        Test-TornDown $script:F 'w-rv-review' | Should -BeTrue
+    }
+
+    # The four reviewers left running for hours were behind helpers cleaned up at `ready`, before
+    # the merge, so close-out's own cleanup never ran for them.
+    It 'a merge close-out cleans up the reviewer of a helper already cleaned up at ready' {
+        $w = New-ReviewedHelper $script:F 'w-early' -HandBack
+        Add-ReviewerAgent $w 'idle'
+        $s = Import-CrewState -Path $script:F.state
+        Set-CrewTornDown -State $s -WorkerId $w.id
+        Save-CrewState -State $s -Path $script:F.state
+
+        $c = Complete-MergeCloseOut -WorkerId $w.id -PullRequest $script:Url -StatePath $script:F.state -Root $script:F.root
+
+        $c.cleanupSkipped | Should -BeLike 'already cleaned up*'
+        $c.reviewer.status | Should -Be 'removed'
+        Test-Path -LiteralPath $w.reviewer | Should -BeFalse
+        Test-TornDown $script:F $w.rid | Should -BeTrue
+    }
+
+    It 'leaves a reviewer still working alone, naming why, while its helper is cleaned up' {
+        $w = New-ReviewedHelper $script:F 'w-busy' -HandBack
+        Add-ReviewerAgent $w 'working'
+
+        $c = Complete-MergeCloseOut -WorkerId $w.id -PullRequest $script:Url -StatePath $script:F.state -Root $script:F.root
+
+        $c.cleanup.outcome | Should -Be 'removed'
+        $c.reviewer.status | Should -Be 'left'
+        $c.reviewer.detail | Should -BeLike '*still working - herdr reports it working'
+        $c.reviewer.cleanup | Should -BeNullOrEmpty
+        $script:Herdr.stops.Count | Should -Be 0
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+        Test-TornDown $script:F $w.rid | Should -BeFalse
+    }
+
+    It 'leaves a reviewer herdr reports blocked alone - only idle or done is finished' {
+        $w = New-ReviewedHelper $script:F 'w-blocked' -HandBack
+        Add-ReviewerAgent $w 'blocked'
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*herdr reports it blocked'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'cleans up a reviewer herdr reports done' {
+        $w = New-ReviewedHelper $script:F 'w-done' -HandBack
+        Add-ReviewerAgent $w 'done'
+        (Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state).reviewer.status | Should -Be 'removed'
+        Test-Path -LiteralPath $w.reviewer | Should -BeFalse
+    }
+
+    It 'cleans up a reviewer whose agent is already gone' {
+        $w = New-ReviewedHelper $script:F 'w-gone' -HandBack
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'removed'
+        $r.reviewer.detail | Should -BeLike 'w-gone-review cleaned up:*'
+        Test-Path -LiteralPath $w.reviewer | Should -BeFalse
+    }
+
+    It 'leaves a reviewer alone, saying so, where herdr cannot be read' {
+        $w = New-ReviewedHelper $script:F 'w-blind' -HandBack
+        $s = Import-CrewState -Path $script:F.state
+        Set-CrewTornDown -State $s -WorkerId $w.id
+        Save-CrewState -State $s -Path $script:F.state
+        $script:Herdr.fail = 'herdr is down from the fake'
+        $r = [pscustomobject]@{ reviewer = (Remove-ColdReviewer -WorkerId $w.id -StatePath $script:F.state) }
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*its state could not be read - herdr is down from the fake'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'leaves a reviewer alone, saying so, where herdr lists its agent with no status' {
+        $w = New-ReviewedHelper $script:F 'w-nostatus' -HandBack
+        Add-ReviewerAgent $w ''
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*its state could not be read - herdr lists its agent with no status'
+    }
+
+    It 'never cleans up a reviewer whose findings have not been handed back' {
+        $w = New-ReviewedHelper $script:F 'w-unread'
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.outcome | Should -Be 'removed'
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*no result has been handed back for*never cleaned up before that'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+        Test-TornDown $script:F $w.rid | Should -BeFalse
+    }
+
+    It 'never cleans up a reviewer whose handed-back result is for another commit' {
+        $w = New-ReviewedHelper $script:F 'w-stale' -HandBack
+        $result = Join-Path $script:F.data "$($w.id)\review-result.md"
+        (Get-Content -LiteralPath $result) -replace '^head: .*$', "head: $('c' * 40)" | Set-Content -LiteralPath $result
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*for another commit*'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'never reads a skip as a reviewer''s findings handed back' {
+        $w = New-ReviewedHelper $script:F 'w-skipverdict' -HandBack
+        $result = Join-Path $script:F.data "$($w.id)\review-result.md"
+        (Get-Content -LiteralPath $result) -replace '^verdict: .*$', 'verdict: skipped' | Set-Content -LiteralPath $result
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*carries skipped*'
+    }
+
+    It 'leaves a reviewer alone, naming the failed read, where its staged request is gone' {
+        $w = New-ReviewedHelper $script:F 'w-nostage' -HandBack
+        Remove-Item -LiteralPath (Join-Path $script:F.data "$($w.rid)\read-first\request.md")
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*could not be read (no staged review request is at*'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'leaves a reviewer alone, naming the failed read, where the helper''s result is not the review''s own' {
+        $w = New-ReviewedHelper $script:F 'w-foreign' -HandBack
+        Set-Content -LiteralPath (Join-Path $script:F.data "$($w.id)\review-result.md") -Value 'somebody else''s file'
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*could not be read*does not open with*'
+    }
+
+    It 'leaves a reviewer alone, naming the failed read, where the helper''s result is locked' {
+        $w = New-ReviewedHelper $script:F 'w-locked-result' -HandBack
+        $result = Join-Path $script:F.data "$($w.id)\review-result.md"
+        $lock = [System.IO.File]::Open($result, 'Open', 'Read', 'None')
+        try { $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state } finally { $lock.Dispose() }
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*handed-back result could not be read*'
+    }
+
+    It 'keeps a reviewer copy holding a change of its own, through the same refusals as any copy' {
+        $w = New-ReviewedHelper $script:F 'w-dirtyrv' -HandBack
+        Set-Content -LiteralPath (Join-Path $w.reviewer 'scratch.txt') -Value 'x'
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.outcome | Should -Be 'removed'
+        $r.reviewer.status | Should -Be 'kept'
+        $r.reviewer.detail | Should -BeLike '*uncommitted changes*'
+        $r.reviewer.cleanup.outcome | Should -Be 'kept'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+        Test-TornDown $script:F $w.rid | Should -BeFalse
+    }
+
+    It 'leaves the reviewer with a helper the cleanup kept' {
+        $w = New-ReviewedHelper $script:F 'w-keephelper' -HandBack
+        Set-Content -LiteralPath (Join-Path $w.helper 'unsaved.txt') -Value 'x'
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.outcome | Should -Be 'kept'
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*its helper w-keephelper was kept*'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    # Step 8b's cleanup of work that delivered only a report - review-only, or a read-only
+    # investigation - is the same Remove-WorkerCopy, so its reviewer goes the same way.
+    It 'cleans up the reviewer of work closed out as reported, with no merge' {
+        $w = New-ReviewedHelper $script:F 'w-reported' -HandBack
+        $s = Import-CrewState -Path $script:F.state
+        Set-CrewStage -State $s -WorkerId $w.id -Stage 'reported'
+        Save-CrewState -State $s -Path $script:F.state
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.outcome | Should -Be 'removed'
+        $r.reviewer.status | Should -Be 'removed'
+        Test-Path -LiteralPath $w.reviewer | Should -BeFalse
+    }
+
+    It 'answers none for a helper with no reviewer recorded, and never looks for a folder' {
+        $copy = New-WorkerCopy $script:F 'w-solo' -Push
+        # A folder named like a reviewer, with no record, is not a reviewer.
+        $null = New-Item -ItemType Directory -Force -Path (Join-Path $script:F.repo '.claude\worktrees\w-solo-review')
+        $r = Remove-WorkerCopy -WorkerId 'w-solo' -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'none'
+        $r.reviewer.id | Should -Be 'w-solo-review'
+        Test-Path -LiteralPath (Join-Path $script:F.repo '.claude\worktrees\w-solo-review') | Should -BeTrue
+    }
+
+    It 'answers already-removed for a reviewer whose cleanup already finished' {
+        $w = New-ReviewedHelper $script:F 'w-twice' -HandBack
+        $s = Import-CrewState -Path $script:F.state
+        Set-CrewTornDown -State $s -WorkerId $w.rid
+        Save-CrewState -State $s -Path $script:F.state
+        (Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state).reviewer.status | Should -Be 'already-removed'
+    }
+
+    It 'leaves the reviewer with a helper close-out did not clean up on an open hold' {
+        $w = New-ReviewedHelper $script:F 'w-parked' -HandBack
+        $s = Import-CrewState -Path $script:F.state
+        Set-CrewWaitingOn -State $s -WorkerId $w.id -HoldKey 'w-parked-decision'
+        Save-CrewState -State $s -Path $script:F.state
+        Mock -ModuleName CloseOut Invoke-CloseOutTasksAxi {
+            if ($Arguments[0] -eq 'show') {
+                return [pscustomobject]@{ ok = $true; error = ''
+                    text = "task:`n  id: w-parked-decision`n  title: a decision`n  state: open`n" }
+            }
+            [pscustomobject]@{ ok = $true; text = ''; error = '' }
+        }
+
+        $c = Complete-MergeCloseOut -WorkerId $w.id -PullRequest $script:Url -StatePath $script:F.state -Root $script:F.root
+
+        $c.cleanupSkipped | Should -BeLike 'parked on hold*'
+        $c.reviewer.status | Should -Be 'left'
+        $c.reviewer.detail | Should -BeLike '*its helper w-parked was not cleaned up'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'throws for a helper crew.json does not know' {
+        { Remove-ColdReviewer -WorkerId 'nobody' -StatePath $script:F.state } | Should -Throw '*no reviewer recorded for it*'
+    }
+
+    It 'reads the installation''s own crew record when no path is passed' {
+        $w = New-ReviewedHelper $script:F 'w-default' -HandBack
+        $saved = $env:KINGSHAND_HOME
+        try {
+            $env:KINGSHAND_HOME = $script:F.root
+            (Remove-ColdReviewer -WorkerId $w.id).status | Should -Be 'removed'
+        } finally { $env:KINGSHAND_HOME = $saved }
+    }
+}
+
 Describe 'Get-WorkerLeftovers, Format-WorkerLeftovers and Invoke-WorkerSweep' {
     BeforeEach {
         Reset-FakeHerdr

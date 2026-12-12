@@ -215,6 +215,12 @@ function Get-CloseOutHoldState {
 # .itemError       why it did not, or ''
 # .cleanup         Remove-WorkerCopy's own answer, or $null where it did not run
 # .cleanupSkipped  why the cleanup did not run, or ''
+# .reviewer        what happened to the worker's cold reviewer - Remove-ColdReviewer's answer, which
+#                  Teardown.psm1's header owns - or $null where close-out stopped before the cleanup
+#
+# The reviewer goes with its worker. Where the cleanup ran, Remove-WorkerCopy cleaned the reviewer
+# up after it; where the worker was already cleaned up, the reviewer is cleaned up here; where the
+# cleanup was skipped on a hold, the reviewer is left with its worker and says so.
 #
 # Throws only for a worker crew.json does not know, or a merge result for another pull request.
 function Complete-MergeCloseOut {
@@ -240,6 +246,7 @@ function Complete-MergeCloseOut {
         [pscustomobject]@{
             outcome = $Outcome; detail = $Detail; check = $Check
             itemClosed = $false; itemError = ''; cleanup = $null; cleanupSkipped = 'close-out stopped before the cleanup'
+            reviewer = $null
         }
     }
 
@@ -267,11 +274,13 @@ function Complete-MergeCloseOut {
 
     $cleanup = $null
     $skipped = ''
+    $reviewer = $null
     $tornDown = $rec.Contains('torn_down_at') -and "$($rec['torn_down_at'])"
     $key = if ($rec.Contains('waiting_on') -and "$($rec['waiting_on'])") { "$($rec['waiting_on'])" } else { '' }
     $hold = if (-not $tornDown -and $key) { Get-CloseOutHoldState -Key $key -Root $Root } else { $null }
     if ($tornDown) {
         $skipped = "already cleaned up at $($rec['torn_down_at'])"
+        $reviewer = Remove-ColdReviewer -WorkerId $WorkerId -StatePath $StatePath
     } elseif ($hold -and $hold.status -eq 'open') {
         $skipped = "parked on hold $key, still open ($($hold.detail)) - the worker is waiting on its answer"
     } elseif ($hold -and $hold.status -eq 'missing') {
@@ -280,11 +289,18 @@ function Complete-MergeCloseOut {
         $skipped = "hold $key unreadable ($($hold.detail)) - never read as closed"
     } else {
         $cleanup = Remove-WorkerCopy -WorkerId $WorkerId -StatePath $StatePath
+        $reviewer = if ($cleanup -and $cleanup.PSObject.Properties['reviewer']) { $cleanup.reviewer }
+                    else { $null }
+    }
+    if ($skipped -and -not $tornDown) {
+        $reviewer = Remove-ColdReviewer -WorkerId $WorkerId -StatePath $StatePath `
+                        -LeaveBecause "its helper $WorkerId was not cleaned up"
     }
 
     [pscustomobject]@{
         outcome = 'landed'; detail = $check.detail; check = $check
         itemClosed = [bool]$item.ok; itemError = $itemError; cleanup = $cleanup; cleanupSkipped = $skipped
+        reviewer = $reviewer
     }
 }
 
