@@ -1399,9 +1399,9 @@ function Watch-UsagePulse {
     # for an interval of zero, which is right for a bounded run - a test asking for two ticks back
     # to back should not wait - and catastrophic for an unbounded one: every pass starts a probe
     # and reads the fleet through herdr, as fast as the machine allows, for the life of the session.
-    # It is silent while it does it, because after the first tick nothing has changed and the
-    # pulse's normal answer is nothing at all, which the King is taught to read as a pulse that is
-    # working. Refused rather than quietly given a cadence nobody asked for.
+    # It is all but silent while it does it, because after the first tick nothing has changed and
+    # the pulse says nothing but one still-on line an hour - which the King is taught to read as a
+    # pulse that is working. Refused rather than quietly given a cadence nobody asked for.
     if ($Count -eq 0 -and ($IntervalMinutes -le 0 -or $CloseIntervalMinutes -le 0)) {
         throw ("A pulse that runs until it is stopped needs an interval to wait out; got " +
                "$IntervalMinutes and $CloseIntervalMinutes. Give -IntervalMinutes and " +
@@ -1417,9 +1417,9 @@ function Watch-UsagePulse {
             if ($wait -gt 0) { Start-Sleep -Milliseconds ([int]($wait * 60000)) }
         }
         # ONE BAD TICK COSTS ONE TICK, never the session. This runs as a background job whose
-        # normal output is nothing at all, so an exception out of the loop would end the pulse in a
-        # way that looks exactly like a healthy quiet interval - and the King would find out by
-        # noticing he had heard nothing for hours. crew.json is written without a temp-and-rename,
+        # normal output is mostly nothing, so an exception out of the loop would end the pulse in a
+        # way that looks like a healthy quiet interval - and the King would find out only when an
+        # hour went by with no still-on line. crew.json is written without a temp-and-rename,
         # so a tick that reads it mid-write is the ordinary way this happens.
         try {
             Get-UsagePulse -CrewStatePath $CrewStatePath
