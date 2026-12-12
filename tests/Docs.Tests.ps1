@@ -5413,7 +5413,37 @@ Describe 'the skills are project-local and nothing reaches into the user profile
             Assert-Phrase -Text (Get-HandSection 'Escalation and etiquette') -Where 'CLAUDE.md' `
                 -Phrase '**The usage pulse is on by default, so arm it once a session and relay its line as it comes.**'
             Assert-Phrase -Text (Get-HandSection 'Escalation and etiquette') -Where 'CLAUDE.md' `
-                -Phrase 'it speaks only when something has changed, so a silent interval is it working'
+                -Phrase ('it speaks when something has changed, plus one still-on line after each ' +
+                         'full quiet hour, so a silent interval under an hour is it working')
+        }
+
+        # A changed-only pulse that died and one with nothing to say both print nothing, and the
+        # King read that silence as breakage three times. vigil owns the still-on line; CLAUDE.md
+        # points at it. Usage.Tests.ps1 drives the behaviour; these pin the sentences.
+        It 'owns the still-on line after a full quiet hour, and says it is not a change' {
+            $v = Get-DocText (Join-Path $script:Root '.claude\skills\vigil\SKILL.md')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('**Once a full hour passes with nothing said, the pulse says one still-on ' +
+                         'line, then waits another full quiet hour before the next:**')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase 'still on, nothing new since 14:05 - 2 running'
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('**a silent interval under an hour is the pulse working, and an hour with ' +
+                         'no line at all is a pulse that has stopped**')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('A still-on line is not a change. It moves only the quiet hour''s clock, ' +
+                         'never what the pulse compares against')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase 'It takes no reading of its own'
+        }
+
+        It 'says in CLAUDE.md that silence means a working pulse only for under an hour' {
+            $r = Get-HandSection 'Recovery'
+            Assert-Phrase -Text $r -Where 'CLAUDE.md recovery' `
+                -Phrase ('The pulse can be quiet for up to an hour, so one that has stopped reads ' +
+                         'like one with nothing to say until an hour passes with no still-on line')
+            Assert-Phrase -Text $r -Where 'CLAUDE.md recovery' `
+                -Phrase 'Silence under an hour is the pulse working'
         }
 
         # THE ONE THAT MATTERS MOST. instructions.md is free prose written by a person, so a script
@@ -5509,16 +5539,16 @@ Describe 'the skills are project-local and nothing reaches into the user profile
                                            'nobody will notice')
         }
 
-        # R-006, and the boundary on it. One line at arming time is in scope; making a quiet pulse
-        # legible in general is its own piece of work and the skill says so rather than drifting
-        # into it.
+        # R-006, and the boundary on it. One line at arming time from the Hand; after that the
+        # pulse's own still-on line keeps a quiet hour legible, and the Hand adds nothing.
         It 'asks for one line at arming time and stops there' {
             $script:Vigil | Should -Match '\*\*Say in one line that it is on when you arm it\.\*\*'
             $script:Vigil | Should -Match ('a reader\s+who was never told the pulse started has no ' +
                                            'way to tell the quiet that follows from a pulse that\s+' +
                                            'never ran')
-            $script:Vigil | Should -Match ('making a quiet pulse legible in general\s+is somebody ' +
-                                           'else''s piece of work and deliberately not this one')
+            $script:Vigil | Should -Match ('One line, at arming time, and nothing further from you: ' +
+                                           'after that, the pulse''s own\s+still-on line is what ' +
+                                           'keeps a quiet hour legible\.')
         }
 
         It 'pins the line to one line, with the tail as a count' {
@@ -5589,7 +5619,8 @@ Describe 'the skills are project-local and nothing reaches into the user profile
         It 'never invents a percentage or a phase, and never narrates' {
             $script:Vigil | Should -Match 'It never invents a percentage'
             $script:Vigil | Should -Match 'It never invents a phase'
-            $script:Vigil | Should -Match 'a silent interval is the pulse\s+working'
+            $script:Vigil | Should -Match ('apart from the still-on line below, it never speaks ' +
+                                           'when\s+nothing has changed')
         }
 
         It 'states the refusal near the limit and that it fails open' {

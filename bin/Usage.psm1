@@ -6,7 +6,8 @@ Set-StrictMode -Version Latest
 # The failure this exists to prevent: kingshand can spend the whole of a five-hour window without
 # noticing, and the King finds out when work dies mid-run. Three things follow from that - a reader
 # that answers or says plainly it cannot, a refusal that stops a new dispatch near the limit
-# (Dispatch-Worker.ps1 owns that), and a pulse line that speaks only when something has changed.
+# (Dispatch-Worker.ps1 owns that), and a pulse line that speaks when something has changed - plus
+# one still-on line after each full quiet hour, so a quiet pulse can be told from a dead one.
 #
 # WHERE THE NUMBER COMES FROM: one source, a one-turn headless Claude Code probe - an ordinary
 # inference call whose stream-json output carries a `rate_limit_event` with both windows' live
@@ -112,15 +113,23 @@ $script:GateHistoryLimit    = 20
 # however many workers are live - so the tail is summarised rather than wrapped.
 $script:PulseNameLimit = 3
 
+# THE QUIET HOUR. After this long with nothing said, the pulse says one still-on line and then waits
+# another full quiet hour. A changed-only pulse that has died and one with nothing to say both print
+# nothing, and the King read that silence as breakage three times; one line an hour is what tells
+# them apart without turning the pulse into the heartbeat hard rule 6 forbids. A module constant
+# rather than a parameter: tests drive the clock through Get-UsageNow instead.
+$script:PulseQuietMinutes = 60
+
 # The windows that bound every dispatch, and the only ones the threshold is taken across. A single
 # model's window and a spend cap are excluded deliberately - Get-AccountUsageWindows owns why.
 $script:AccountWindowIds = @('five_hour', 'seven_day')
 
 # WHAT THE PULSE LAST SAID, HELD FOR THE LIFE OF THE PROCESS AND WRITTEN NOWHERE.
 #
-# This is the whole of the pulse's memory: the band and the fleet shape of the last line it spoke.
-# It never needs to outlive the process, because a tick is only ever compared against the tick
-# before it and the documented arming is one long-lived background job.
+# This is the whole of the pulse's memory: the band and the fleet shape of the last line it spoke,
+# when it spoke it, and when it last said anything at all - a still-on line included - which is the
+# quiet hour's clock. It never needs to outlive the process, because a tick is only ever compared
+# against the tick before it and the documented arming is one long-lived background job.
 #
 # THE PULSE OPENS NO FILE TO KEEP IT, and that is deliberate rather than incidental. A record here
 # would live in state\, beside crew.json, and every guard written to stop a mistyped path replacing
@@ -1248,7 +1257,28 @@ function Format-UsagePulse {
     ($line -replace '[\r\n]+', ' ').Trim()
 }
 
-# The pulse: the percentage, how many workers are running, and a few words on each - or NOTHING.
+# The one line a quiet pulse says once a full quiet hour has passed: that it is still on, the local
+# time of its last real line, and how many workers are running. In the pulse's own shape - what it
+# knows, then ` - `, then the fleet - and built from a count and a time alone, so it needs no reading
+# and takes none. The day is said whenever the last line was not today, for the reason
+# Format-UsageResetTime gives: a bare time from yesterday reads as this morning.
+function Format-UsageStillOn {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][datetimeoffset]$Since,
+        [Parameter(Mandatory)][datetimeoffset]$Now,
+        [Parameter(Mandatory)][int]$Running
+    )
+
+    $local = $Since.ToLocalTime()
+    $when  = $local.ToString('HH:mm')
+    if ($local.Date -ne $Now.ToLocalTime().Date) { $when += ' on ' + $local.ToString('ddd d MMM') }
+    $fleet = if ($Running -gt 0) { "$Running running" } else { 'nothing running' }
+    "still on, nothing new since $when - $fleet"
+}
+
+# The pulse: the percentage, how many workers are running, and a few words on each - or NOTHING,
+# apart from one still-on line once a full quiet hour has passed.
 #
 # NOTHING IS THE COMMON CASE AND IT IS THE POINT. A line every interval regardless is the progress
 # narration CLAUDE.md hard rule 6 forbids, and the King asked for this so he would not have to ask
@@ -1256,11 +1286,21 @@ function Format-UsagePulse {
 # percentage has crossed into a new band, and the record of what it last said is what it compares
 # against.
 #
+# BUT AN HOUR OF NOTHING SAYS ONE STILL-ON LINE. A pulse that has died and a pulse with nothing to
+# say both print nothing, so after $script:PulseQuietMinutes with no line of any kind the pulse says
+# it is still on, when its last real line was, and how many workers are running - and then waits
+# another full quiet hour. A change speaks at once, as ever. The tick that says it is an ordinary
+# tick: it reads exactly what any tick reads, which is nothing at all while nothing runs.
+#
 # A SILENT TICK UPDATES NOTHING AT ALL, and that is load-bearing rather than incidental. The
 # baseline holds the band, shape and account of the last line actually SPOKEN, so it is only
 # written on the way out of a tick that spoke. Advance it on a silent tick instead - move the
 # assignment above the early return - and every reading becomes its own baseline, nothing ever
 # differs from the tick before it, and the pulse goes quiet for good after the first line.
+#
+# A STILL-ON LINE IS NOT A CHANGE, so it moves the quiet hour's clock and nothing else. Writing the
+# baseline there instead would make a real change after it compare against whatever that tick read,
+# and a change that happened during the quiet hour would never be said.
 function Get-UsagePulse {
     [CmdletBinding()]
     param([string]$CrewStatePath = '')
@@ -1307,9 +1347,15 @@ function Get-UsagePulse {
     # account is active, so two ticks either side of a switch are percentages of two different pools
     # - and a silence, which is what a matching band and shape produce, would say they were the same
     # quota sitting still. Comparing only within one account is what stops that.
+    $now    = Get-UsageNow
     $spoken = $script:LastSpoken
     if ($spoken -and $spoken.account -eq $account -and
-        $spoken.band -eq $band -and $spoken.shape -eq $shape) { return }
+        $spoken.band -eq $band -and $spoken.shape -eq $shape) {
+        if (($now - $spoken.saidAt).TotalMinutes -lt $script:PulseQuietMinutes) { return }
+        # The quiet hour's clock, and only that. The baseline above stays the last real line's.
+        $spoken.saidAt = $now
+        return Format-UsageStillOn -Since $spoken.at -Now $now -Running $live.Count
+    }
 
     $line = Format-UsagePulse -Reading $reading -Live $live
     $script:LastSpoken = @{
@@ -1317,7 +1363,8 @@ function Get-UsagePulse {
         shape   = $shape
         account = $account
         line    = $line
-        at      = (Get-Date).ToUniversalTime().ToString('o')
+        at      = $now
+        saidAt  = $now
     }
     $line
 }

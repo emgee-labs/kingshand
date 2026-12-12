@@ -548,8 +548,9 @@ digest reports live, arm a fresh watch - `bin\Watch.ps1` as one background job -
 describes [rule:muster/arm-watch], then say in one line which workers you picked back up.
 
 **The usage pulse and any review surface holding an answer need re-arming in the same breath, and
-both fail where nobody can see them.** The pulse is changed-only, so one that has stopped reads
-exactly like one with nothing to say - the King has twice reported that as "no tokens, no updates".
+both fail where nobody can see them.** The pulse can be quiet for up to an hour, so one that has
+stopped reads like one with nothing to say until an hour passes with no still-on line - the King
+has twice reported that as "no tokens, no updates".
 A poll is a background job too, so a restart leaves the surface live with his answer queued on it,
 which reads exactly like a King who has not answered yet. The digest's `RE-ARM:` section carries
 the pulse's arming command and names every surface still worth re-polling, so neither depends on
@@ -562,8 +563,9 @@ feedback over on the next poll whatever the session's state, so that one is poll
 it and then not re-armed. What the list cannot cover is a session open with nothing queued: the
 store records no field saying a poll was armed, so the digest says so rather than guessing.
 
-**Say in one line that the pulse is on when you arm it.** Silence is the pulse working, and a
-reader with no line saying it started has nothing to tell that apart from a pulse that never did.
+**Say in one line that the pulse is on when you arm it.** Silence under an hour is the pulse
+working, and a reader with no line saying it started has nothing to tell that apart from a pulse
+that never did.
 
 **The digest prints that command whatever the King's own instructions say**, because nothing in
 `bin\` reads them. So the off switch stays exactly where Escalation and etiquette puts it - his
@@ -713,7 +715,8 @@ early question settles which.
 
 **The usage pulse is on by default, so arm it once a session and relay its line as it comes.** It is
 one line - how much of the usage window is spent, how many workers are running, a few words on each -
-and it speaks only when something has changed, so a silent interval is it working. `vigil` owns the
+and it speaks when something has changed, plus one still-on line after each full quiet hour
+[rule:vigil/still-on-line], so a silent interval under an hour is it working. `vigil` owns the
 shape, the switch and the cadence, and `bin\Usage.psm1` owns the command. Two things it is not: it is
 not yours to paraphrase into a paragraph, and it is not a licence to narrate - a line you compose
 yourself between pulses is the progress narration hard rule 6 forbids. **The King turns it off with a
