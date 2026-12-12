@@ -342,6 +342,12 @@ function Get-WatchMergeVerdict {
 
 # Carries out a verdict. Refuses one that is not allowed, and binds the merge to the head the
 # checks were read at, so a commit pushed after the read is never merged unchecked.
+#
+# It reports whether the merge CALL succeeded, never that the pull request merged: an exit code is
+# not a merge. Hand the result to Complete-MergeCloseOut in CloseOut.psm1, whose header owns the
+# read-back that confirms it - nothing records `landed` from this result alone.
+#
+# .pullRequest  .callOk  .head  .output  .error
 function Invoke-WatchMerge {
     [CmdletBinding()]
     param(
@@ -355,7 +361,10 @@ function Invoke-WatchMerge {
     }
     if (-not $Verdict.head) { throw "There is no head commit to bind the merge of $($Verdict.pullRequest) to." }
     $r = Invoke-WatchGh -Arguments @('pr', 'merge', $Verdict.pullRequest, "--$Strategy", '--match-head-commit', $Verdict.head)
-    [pscustomobject]@{ merged = $r.ok; head = $Verdict.head; output = "$($r.text)".Trim(); error = $r.error }
+    [pscustomobject]@{
+        pullRequest = $Verdict.pullRequest; callOk = [bool]$r.ok; head = $Verdict.head
+        output = "$($r.text)".Trim(); error = "$($r.error)"
+    }
 }
 
 # ---------------------------------------------------------------------------------------------

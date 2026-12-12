@@ -2756,10 +2756,12 @@ settings and the Hand takes them for the project's. `gh pr merge` below is unaff
 full `https://` URL names its own repository.
 
 **Where exactly one is allowed, that is the repository's answer** - use it, and pass it
-explicitly:
+explicitly. The merge runs `gh pr merge` with that flag through one command, which reports only
+whether the call succeeded:
 
 ```powershell
-gh pr merge "<full https:// URL>" --squash    # or --merge, or --rebase
+Import-Module $env:KINGSHAND_HOME\bin\CloseOut.psm1 -Force
+$m = Invoke-PullRequestMerge -PullRequest "<full https:// URL>" -Strategy squash   # or merge, or rebase
 ```
 
 **Where more than one is allowed, the strategy is a standing per-project fact rather than a
@@ -2784,32 +2786,53 @@ nothing restricts `+merge` to a GitHub-hosted project - an Azure DevOps or other
 improvise another route, and in particular do not fall back to a web API or a raw git push to the
 default branch.
 
-Then set the stage and close the item exactly as the user-merged path below does.
+**The read-back below is GitHub-only too.** Where `gh` cannot read the pull request - a forge
+other than GitHub - `Complete-MergeCloseOut` comes back `unreadable` even when the user merged it,
+**and close-out stops there and is reported as the user's to finish.** Do not set the stage, close
+the item or clean up by hand on your own reading.
 
-Move to `landed` when the pull request has actually been merged on the forge - either the user
-tells you so, or you merged it yourself just now under Step 7's `+merge` permission - and close the
-backlog item in the same breath:
+Then close it out exactly as the user-merged path below does, passing `-Merge $m`.
+
+Close out to `landed` when the pull request has been merged on the forge - either the user tells
+you so, or you merged it yourself just now under Step 7's `+merge` permission. **The pull request
+read back from the forge as merged is the condition for `landed`, and nothing else is** - not the
+merge command's exit code, not what it printed, and not the user's word alone. One command reads
+it back and then, only on a confirmed merge, sets `landed`, closes the backlog item with the pull
+request, and runs the cleanup:
 
 ```powershell
-Set-CrewStage -State $s -WorkerId "<id>" -Stage 'landed'
-Save-CrewState -State $s -Path $env:KINGSHAND_HOME\state\crew.json
+Import-Module $env:KINGSHAND_HOME\bin\CloseOut.psm1 -Force
+$c = Complete-MergeCloseOut -WorkerId "<id>" -PullRequest "<full https:// URL>" -Merge $m   # no -Merge where the user merged it
+$c.outcome; $c.detail
 ```
 
-```powershell
-Set-Location $env:KINGSHAND_HOME
-tasks-axi done "<id>" --pr "<full https:// URL>"
-```
+**Any outcome but `landed` stops close-out where it is**: `merge-failed`, `still-open`,
+`closed-unmerged` or `unreadable` has changed nothing - the stage, the item and the worker's copy
+are exactly as they were. Report the outcome and its detail to the user and stop; never set the
+stage, close the item or clean up by hand to finish what the command refused. `bin\CloseOut.psm1`'s
+header owns what each outcome means.
+<!-- rule:muster/merge-read-back -->
 
-Never check the forge and decide that yourself, and never merge it to make it true. **That is
-about deciding a merge has happened, never about reading a repository's own settings** - the
-strategy probe above is a read of configuration, not a judgement about forge state, and the two do
-not collide. A merge under `+merge` is one the block above performed against Step 7's floors and
-reported; a stage waiting to advance is never the reason for one. The stages are exactly `dispatched`, `implementing`,
-`gating`, `ready`, `landed`, `failed`, `paused`, `reported` - `Set-CrewStage` throws on anything
-else, so do not invent one for this path.
+On `landed`, read `$c.itemError`, which names an item `tasks-axi` would not close, and
+`$c.cleanup`, which is `Remove-WorkerCopy`'s own answer and is read exactly as Step 8b says.
+Where `$c.cleanupSkipped` says the worker was already cleaned up, nothing more is owed here. Where
+it says the worker is parked on a hold, go to Step 8b and read that hold: still open, the worker
+goes to Step 6; closed, Step 8b cleans it up - a pointer is never cleared once set, so a hold
+answered long ago still names itself here.
 
-Then go to Step 8b. The confirmed push is what makes teardown safe here - waiting for the merge
-would leave the worktree and the live worker process sitting around until the user gets to it.
+Never decide from the forge on your own that a merge has happened, and never merge it to make it
+true. **That is about deciding a merge has happened, never about reading a repository's own
+settings** - the strategy probe above is a read of configuration, not a judgement about forge
+state, and the two do not collide; nor is the read-back, which confirms a merge the user reported or
+you just performed and never starts a close-out by itself. A merge under `+merge` is one the block
+above performed against Step 7's floors and reported; a stage waiting to advance is never the
+reason for one. The stages are exactly `dispatched`, `implementing`, `gating`, `ready`, `landed`,
+`failed`, `paused`, `reported` - `Set-CrewStage` throws on anything else, so do not invent one for
+this path.
+
+Where no merge was attempted, go to Step 8b. The confirmed push is what makes teardown safe here -
+waiting for the merge would leave the worktree and the live worker process sitting around until
+the user gets to it.
 
 ## Step 8b - Tear the worker down
 
@@ -2824,7 +2847,8 @@ half-deleted directory and a stale git worktree registration.
 - `local-only` - after the merge in Step 8. The commits are on the default branch.
 - `direct-PR`, `no-mistakes`, and `no-mistakes-prod-only` resolved to either - after the push is
   confirmed in Step 8a, at stage `ready`. The branch is on the remote, so removing the local
-  worktree cannot lose the work. Do not wait for the pull request to be merged.
+  worktree cannot lose the work. Do not wait for the pull request to be merged. A merge that was
+  attempted and not confirmed stops close-out before this step, as Step 8a says.
 - `review-only`, and a read-only investigation on any posture - after the findings are relayed in
   Step 7, at stage `reported`. The report under `data\` is the work, so removing the copy cannot
   lose it, and the copy must hold no change.

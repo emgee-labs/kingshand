@@ -81,8 +81,13 @@ included, and so do these, which are floors rather than options:
 $v = Get-WatchMergeVerdict -Project $proj -Options $opts -PullRequest "<full https:// URL>" `
        -BriefPath "<brief>" -ReportPath "<report>" -Mode "<resolved mode>" `
        -GateOutcome "<complete|incomplete|not-run>" -CiStatus "<has-ci|no-ci|unknown>" [-HoldOpen]
-if ($v.allowed) { Invoke-WatchMerge -Verdict $v -Strategy "<the repository's strategy>" }
+if ($v.allowed) { $m = Invoke-WatchMerge -Verdict $v -Strategy "<the repository's strategy>" }
 ```
+
+**A merge call is not a merge.** Close it out only through `Complete-MergeCloseOut -Merge $m`, and
+write a `landed` journal record only where it comes back `landed`; for any other outcome write a
+`failed` journal record with its detail, and leave the rest as Step 8a says
+[rule:muster/merge-read-back].
 
 The verdict checks every floor code can hold and refuses on each by name: the project's own
 `+watch-merge`, `+merge` alone granting nothing, the run's own switch, local-only, review-only, the
@@ -177,6 +182,8 @@ it again before its reset, so the step pauses on the hold even where `-Threshold
 - **The pool** is enforced by `tasks-axi ready` and `Select-WatchPool`.
 - **The merge floors code can hold** are enforced by `Get-WatchMergeVerdict` and
   `Invoke-WatchMerge`, which refuses any verdict that did not allow it and binds to the head.
+- **Nothing lands on a merge the forge has not confirmed**, enforced by `Complete-MergeCloseOut`'s
+  read-back.
 - **Material expansion and destructive or security-sensitive work** are judged by the Hand against
   the brief, at a turn boundary. Nothing mechanical can read either from a diff.
 - **The pause order, the single pinned timer and the restart prompt's contents** are enforced by
