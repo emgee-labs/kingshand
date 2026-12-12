@@ -29,10 +29,9 @@ Set-StrictMode -Version Latest
 #      squash merge makes new ones, so landed work routinely carries a hash no remote has. The base
 #      branch is origin's copy of it, fetched read-only first under a hard time limit, where the
 #      base is written `origin/<branch>` and the repository has an origin; otherwise the local
-#      branch. Git answers
-#      both content questions: `git cherry` finds a commit whose patch the base already holds, and
-#      a commit none of whose own paths differ between the base and the copy's tip holds nothing
-#      the base lacks. A commit that touches no path is never vouched for this way. A base that
+#      branch. Git answers both content questions: `git cherry` finds a commit whose patch the
+#      base already holds, and a commit none of whose own paths differ between the base and the
+#      copy's tip holds nothing the base lacks. A commit that touches no path is never vouched for this way. A base that
 #      names a commit, or no branch at all, has no content test. A fetch or read that fails keeps
 #      the copy with the reason `its base <base> could not be ...`, never as landed.
 #      Dispatch writes .claude/settings.local.json into every copy, and where a project tracks
