@@ -25,12 +25,16 @@ Set-StrictMode -Version Latest
 # that failed is named as the failure rather than as whatever the forge happens to say.
 #
 # The tools it asks, rather than parsing anything itself: `gh pr view --json` for the pull request,
-# `tasks-axi` to close the item, Crew.psm1 for the stage, and Teardown.psm1 for the cleanup, whose
-# own header owns every refusal it makes.
+# `tasks-axi` to close the item and to read a hold, GateRun.psm1's decoder for what `tasks-axi`
+# answers, Crew.psm1 for the stage, and Teardown.psm1 for the cleanup, whose own header owns every
+# refusal it makes. The one text read here is `data\done-archive.md`, `tasks-axi`'s own file, which
+# no `tasks-axi` command reads back: it is matched for one known key against the fixed entry shape
+# `muster` Step 8b's open-hold read uses, anchored to the whole key, and never parsed.
 
 # Nested imports WITHOUT -Force - `statute`'s style rules own why.
 Import-Module (Join-Path $PSScriptRoot 'Paths.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Crew.psm1')
+Import-Module (Join-Path $PSScriptRoot 'GateRun.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Teardown.psm1')
 
 # The one boundary to `gh`.
@@ -129,6 +133,64 @@ function Get-PullRequestMergeState {
     & $answer 'unreadable' $state '' '' "The forge reported a state this does not know: '$state'."
 }
 
+# Whether the hold a worker's `waiting_on` pointer names is still open - the same two reads `muster`
+# Step 8b's open-hold rule makes, so close-out and teardown cannot disagree about one hold.
+#
+# First `tasks-axi show <key> --full`: a task it reports `done` is closed, any other state is open.
+# Where `show` says NOT_FOUND - a closed hold is pruned out of the backlog into the archive - the
+# archive is read for the key's own closed entry, anchored to the whole key. Only a closed hold is
+# ever archived, so a key found there is closed.
+#
+# .status  open | closed | missing | unreadable
+# .detail  one line saying what was read
+#
+# missing and unreadable are never closed: a key found nowhere is a record that has gone missing,
+# and a read that failed says nothing about the hold at all.
+function Get-CloseOutHoldState {
+    param([Parameter(Mandatory)][string]$Key, [Parameter(Mandatory)][string]$Root)
+
+    $answer = { param([string]$Status, [string]$Detail) [pscustomobject]@{ status = $Status; detail = $Detail } }
+
+    $show = Invoke-CloseOutTasksAxi -Arguments @('show', $Key, '--full') -Root $Root
+    $decoded = ConvertFrom-ToonText -Text "$($show.text)"
+    $doc = $null
+    if ($decoded.ok) {
+        try { $doc = $decoded.value | ConvertFrom-Json -AsHashtable -ErrorAction Stop } catch { $doc = $null }
+    }
+
+    if ($show.ok) {
+        $task = if ($doc -is [System.Collections.IDictionary] -and $doc.Contains('task')) { $doc['task'] } else { $null }
+        $id    = Get-ToonText -Table $task -Key 'id'
+        $state = Get-ToonText -Table $task -Key 'state'
+        if ($id -cne $Key -or -not $state) {
+            $why = if (-not $decoded.ok) { $decoded.error } else { 'the answer named no task with that id and a state' }
+            return & $answer 'unreadable' "the backlog's answer for it could not be read ($why)"
+        }
+        if ($state -eq 'done') { return & $answer 'closed' 'the backlog reports it done' }
+        return & $answer 'open' "the backlog reports it $state"
+    }
+
+    $code = Get-ToonText -Table $doc -Key 'code'
+    if ($code -ne 'NOT_FOUND') {
+        $why = "$($show.error) $("$($show.text)".Trim())".Trim()
+        return & $answer 'unreadable' "the backlog could not be read ($why)"
+    }
+
+    $archive = Join-Path $Root 'data\done-archive.md'
+    if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+        return & $answer 'missing' 'the backlog does not hold it and there is no archive to look in'
+    }
+    $pattern = "^\s*-\s*\[x\]\s*$([regex]::Escape($Key))\s+-"
+    try {
+        $hit = Select-String -LiteralPath $archive -Pattern $pattern -CaseSensitive -ErrorAction Stop |
+               Select-Object -First 1
+    } catch {
+        return & $answer 'unreadable' "the archive could not be read ($($_.Exception.Message))"
+    }
+    if ($hit) { return & $answer 'closed' 'the archive holds its closed entry' }
+    & $answer 'missing' 'neither the backlog nor the archive holds it'
+}
+
 # Closes out one worker's work after a forge merge - and only after the forge confirms it.
 #
 # The read-back comes first and decides everything. Only `merged` lets it set the stage to `landed`,
@@ -137,7 +199,14 @@ function Get-PullRequestMergeState {
 #
 # The cleanup is skipped, and said so in .cleanupSkipped, where the worker was already cleaned up -
 # a push-capable worker is cleaned up at `ready`, before the King merges by hand - or where its
-# record names a hold it is parked on, which `muster` Step 8b reads before anything is stopped.
+# `waiting_on` pointer names a hold that Get-CloseOutHoldState does not find closed. The pointer is
+# never cleared, so a hold answered long ago still names itself; only an open one blocks, as
+# `muster` Step 8b says. Each skip opens with its own words:
+#
+#   already cleaned up   torn_down_at is set
+#   parked on hold <key>, still open
+#   hold <key> not found       in neither the backlog nor the archive
+#   hold <key> unreadable      the backlog or the archive could not be read
 #
 # .outcome         landed | merge-failed | still-open | closed-unmerged | unreadable
 # .detail          one line saying why
@@ -199,11 +268,16 @@ function Complete-MergeCloseOut {
     $cleanup = $null
     $skipped = ''
     $tornDown = $rec.Contains('torn_down_at') -and "$($rec['torn_down_at'])"
-    $parked = $rec.Contains('waiting_on') -and "$($rec['waiting_on'])"
+    $key = if ($rec.Contains('waiting_on') -and "$($rec['waiting_on'])") { "$($rec['waiting_on'])" } else { '' }
+    $hold = if (-not $tornDown -and $key) { Get-CloseOutHoldState -Key $key -Root $Root } else { $null }
     if ($tornDown) {
         $skipped = "already cleaned up at $($rec['torn_down_at'])"
-    } elseif ($parked) {
-        $skipped = "parked on hold $($rec['waiting_on']) - muster Step 8b reads it before anything is stopped"
+    } elseif ($hold -and $hold.status -eq 'open') {
+        $skipped = "parked on hold $key, still open ($($hold.detail)) - the worker is waiting on its answer"
+    } elseif ($hold -and $hold.status -eq 'missing') {
+        $skipped = "hold $key not found ($($hold.detail)) - a missing record, never permission to clean up"
+    } elseif ($hold -and $hold.status -ne 'closed') {
+        $skipped = "hold $key unreadable ($($hold.detail)) - never read as closed"
     } else {
         $cleanup = Remove-WorkerCopy -WorkerId $WorkerId -StatePath $StatePath
     }

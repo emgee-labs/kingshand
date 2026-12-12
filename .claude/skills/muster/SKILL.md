@@ -2815,10 +2815,12 @@ header owns what each outcome means.
 
 On `landed`, read `$c.itemError`, which names an item `tasks-axi` would not close, and
 `$c.cleanup`, which is `Remove-WorkerCopy`'s own answer and is read exactly as Step 8b says.
-Where `$c.cleanupSkipped` says the worker was already cleaned up, nothing more is owed here. Where
-it says the worker is parked on a hold, go to Step 8b and read that hold: still open, the worker
-goes to Step 6; closed, Step 8b cleans it up - a pointer is never cleared once set, so a hold
-answered long ago still names itself here.
+Where `$c.cleanupSkipped` says the worker was already cleaned up, nothing more is owed here. **The
+command reads the hold a worker's pointer names exactly as Step 8b does
+[rule:muster/teardown-open-hold], and cleans up only where that hold is closed** - a pointer is
+never cleared once set, so a hold answered long ago still names itself. Where it says the worker is
+parked on a hold still open, the worker goes to Step 6. Where it says the hold was not found or
+could not be read, that is a cause to establish, as Step 8b says, never a pass.
 
 Never decide from the forge on your own that a merge has happened, and never merge it to make it
 true. **That is about deciding a merge has happened, never about reading a repository's own
