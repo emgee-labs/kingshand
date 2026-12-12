@@ -61,6 +61,8 @@ function Invoke-CloseOutTasksAxi {
 
 # Merges one pull request with the repository's own strategy, and reports only whether the call
 # succeeded. It never says the pull request merged - Complete-MergeCloseOut reads that back.
+# Night's watch keeps its own head-bound call in Invoke-WatchMerge rather than this one, because
+# NightsWatch.psm1 cannot import this module: Teardown.psm1, which this imports, imports it.
 #
 # .pullRequest  the URL merged
 # .callOk       whether the merge command exited cleanly
@@ -72,15 +74,10 @@ function Invoke-PullRequestMerge {
         [Parameter(Mandatory)][string]$PullRequest,
         # The repository's own strategy, from Step 8a. No default: inventing one overrides the
         # repository's choice, and gh with no strategy flag goes interactive.
-        [Parameter(Mandatory)][ValidateSet('merge', 'squash', 'rebase')][string]$Strategy,
-        # Where given, the merge is refused by the forge unless the pull request's head is still
-        # this commit.
-        [ValidatePattern('^([0-9a-f]{40})?$')][string]$HeadCommit = ''
+        [Parameter(Mandatory)][ValidateSet('merge', 'squash', 'rebase')][string]$Strategy
     )
     if ($PullRequest -notmatch '^https://') { throw "Merge needs the pull request's full https:// URL, not '$PullRequest'." }
-    $arguments = @('pr', 'merge', $PullRequest, "--$Strategy")
-    if ($HeadCommit) { $arguments += @('--match-head-commit', $HeadCommit) }
-    $r = Invoke-CloseOutGh -Arguments $arguments
+    $r = Invoke-CloseOutGh -Arguments @('pr', 'merge', $PullRequest, "--$Strategy")
     [pscustomobject]@{ pullRequest = $PullRequest; callOk = [bool]$r.ok; output = "$($r.text)".Trim(); error = "$($r.error)" }
 }
 

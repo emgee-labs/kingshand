@@ -85,8 +85,9 @@ if ($v.allowed) { $m = Invoke-WatchMerge -Verdict $v -Strategy "<the repository'
 ```
 
 **A merge call is not a merge.** Close it out only through `Complete-MergeCloseOut -Merge $m`, and
-record `landed` only where it comes back `landed`; any other outcome is recorded as `failed` with
-its detail, and nothing is closed or cleaned up [rule:muster/merge-read-back].
+write a `landed` journal record only where it comes back `landed`; for any other outcome write a
+`failed` journal record with its detail, and leave the rest as Step 8a says
+[rule:muster/merge-read-back].
 
 The verdict checks every floor code can hold and refuses on each by name: the project's own
 `+watch-merge`, `+merge` alone granting nothing, the run's own switch, local-only, review-only, the

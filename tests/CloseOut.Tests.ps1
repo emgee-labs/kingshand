@@ -158,7 +158,7 @@ Describe 'a confirmed merge closes out' {
     It 'sets landed, closes the item with the pull request, and cleans up' {
         $f = New-State
         Set-Gh -View (New-View)
-        $m = Invoke-PullRequestMerge -PullRequest $script:Url -Strategy 'merge' -HeadCommit ('a' * 40)
+        $m = Invoke-PullRequestMerge -PullRequest $script:Url -Strategy 'merge'
         $r = Complete-MergeCloseOut -WorkerId $f.id -PullRequest $script:Url -Merge $m -StatePath $f.state -Root $f.root
         $r.outcome | Should -Be 'landed'
         $r.check.mergeCommit | Should -Be ('b' * 40)
@@ -170,7 +170,7 @@ Describe 'a confirmed merge closes out' {
         Should -Invoke -ModuleName CloseOut Remove-WorkerCopy -Times 1 -Exactly -ParameterFilter { $WorkerId -eq 'w1' -and $StatePath -eq $f.state }
         $r.cleanup.outcome | Should -Be 'removed'
         @($script:GhCalls) | Should -Be @(
-            "pr merge $script:Url --merge --match-head-commit $('a' * 40)",
+            "pr merge $script:Url --merge",
             "pr view $script:Url --json state,mergedAt,mergeCommit")
     }
 
