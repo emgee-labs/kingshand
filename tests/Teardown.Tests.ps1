@@ -506,6 +506,162 @@ Describe 'Remove-WorkerCopy' {
         Invoke-Git $script:F.repo branch --list 'worktree-w-landed-unpushed' | Should -Not -BeNullOrEmpty
     }
 
+    # The review gate rebases a helper's commits before it pushes them, so once the pull request
+    # merges, the copy's own commits carry hashes no remote has, though their content is in the
+    # base. Cleanup judges those by content.
+    Context 'a copy whose commits were rewritten before they landed' {
+        BeforeAll {
+            # A second commit in the copy, so its own work is two commits touching two files.
+            function Add-CopyCommit {
+                param([string]$Copy, [string]$File)
+                Set-Content -LiteralPath (Join-Path $Copy $File) -Value $File
+                Invoke-Git $Copy add -A | Out-Null
+                Invoke-Git $Copy commit -q -m "add $File" | Out-Null
+            }
+
+            # What the gate and the forge do, in a clone of their own so the project's copy of the
+            # base stays stale until cleanup fetches it: the base moves on, the copy's commits are
+            # re-applied on top with new hashes, and they land by merge commit or by squash. -Count
+            # lands only the first that many of the copy's commits; 0 lands none and only moves the
+            # base on.
+            function Publish-Rewritten {
+                param($F, [string]$Branch, [string]$How = 'merge', [int]$Count = -1)
+                $clone = Join-Path $F.root ('gate-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+                $null = & git clone -q -b main (Join-Path $F.root 'remote.git') $clone 2>&1
+                Invoke-Git $clone config user.email 'g@example.com' | Out-Null
+                Invoke-Git $clone config user.name 'gate' | Out-Null
+                Set-Content -LiteralPath (Join-Path $clone 'other.txt') -Value 'someone else'
+                Invoke-Git $clone add -A | Out-Null
+                Invoke-Git $clone commit -q -m 'the base moves on' | Out-Null
+                Invoke-Git $clone fetch -q $F.repo $Branch | Out-Null
+                $own = @(Invoke-Git $clone rev-list --reverse 'origin/main..FETCH_HEAD')
+                if ($Count -ge 0) { $own = @($own | Select-Object -First $Count) }
+                if ($own.Count -gt 0) {
+                    Invoke-Git $clone checkout -q -b gate | Out-Null
+                    foreach ($c in $own) { Invoke-Git $clone cherry-pick $c | Out-Null }
+                    Invoke-Git $clone checkout -q main | Out-Null
+                    if ($How -eq 'squash') {
+                        Invoke-Git $clone merge -q --squash gate | Out-Null
+                        Invoke-Git $clone commit -q -m 'the pull request, squashed' | Out-Null
+                    } else {
+                        Invoke-Git $clone merge -q --no-ff -m 'Merge the pull request' gate | Out-Null
+                    }
+                }
+                Invoke-Git $clone push -q origin main | Out-Null
+            }
+        }
+
+        It 'removes a copy whose two commits were rewritten and merged by a merge commit, branch and all' {
+            $copy = New-WorkerCopy $script:F 'w-rewritten' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            Publish-Rewritten $script:F 'worktree-w-rewritten'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-rewritten' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            $r.removed | Should -Contain 'branch worktree-w-rewritten'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+            Invoke-Git $script:F.repo branch --list 'worktree-w-rewritten' | Should -BeNullOrEmpty
+        }
+
+        It 'removes a copy whose two commits landed squashed into one' {
+            $copy = New-WorkerCopy $script:F 'w-squashed' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            Publish-Rewritten $script:F 'worktree-w-squashed' -How 'squash'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-squashed' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'removes a local-only copy whose rewritten commits were merged into its local base' {
+            Invoke-Git $script:F.repo remote remove origin | Out-Null
+            $copy = New-WorkerCopy $script:F 'w-local-rewritten' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            $repo = $script:F.repo
+            Set-Content -LiteralPath (Join-Path $repo 'other.txt') -Value 'someone else'
+            Invoke-Git $repo add -A | Out-Null
+            Invoke-Git $repo commit -q -m 'the base moves on' | Out-Null
+            Invoke-Git $repo checkout -q -b gate | Out-Null
+            foreach ($c in @(Invoke-Git $repo rev-list --reverse 'gate..worktree-w-local-rewritten')) {
+                Invoke-Git $repo cherry-pick $c | Out-Null
+            }
+            Invoke-Git $repo checkout -q main | Out-Null
+            Invoke-Git $repo merge -q --no-ff -m 'Merge the work' gate | Out-Null
+            # Spelled out: a bare -D would bind to Invoke-Git's own -Dir.
+            Invoke-Git $repo branch --delete --force gate | Out-Null
+
+            (Remove-WorkerCopy -WorkerId 'w-local-rewritten' -StatePath $script:F.state).outcome | Should -Be 'removed'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'keeps a copy with one commit landed and one not, and its branch' {
+            $copy = New-WorkerCopy $script:F 'w-partly' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            Publish-Rewritten $script:F 'worktree-w-partly' -Count 1
+
+            $r = Remove-WorkerCopy -WorkerId 'w-partly' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -Be '1 commits on it are on no remote branch nor merged into its base'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+            Invoke-Git $script:F.repo branch --list 'worktree-w-partly' | Should -Not -BeNullOrEmpty
+        }
+
+        It 'keeps a copy none of whose commits landed while the base moved on' {
+            $copy = New-WorkerCopy $script:F 'w-never' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            Publish-Rewritten $script:F 'worktree-w-never' -Count 0
+
+            $r = Remove-WorkerCopy -WorkerId 'w-never' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -Be '2 commits on it are on no remote branch nor merged into its base'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+        }
+
+        It 'keeps a copy whose landed work is followed by a commit that touches no path' {
+            $copy = New-WorkerCopy $script:F 'w-empty' -Stage 'landed'
+            Publish-Rewritten $script:F 'worktree-w-empty'
+            Invoke-Git $copy commit -q --allow-empty -m 'nothing' | Out-Null
+
+            $r = Remove-WorkerCopy -WorkerId 'w-empty' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -Be '1 commits on it are on no remote branch nor merged into its base'
+        }
+
+        It 'removes a landed worker''s folder git dropped when its rewritten branch landed by content' {
+            $copy = New-WorkerCopy $script:F 'w-dropped-rewritten' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            Publish-Rewritten $script:F 'worktree-w-dropped-rewritten'
+            Invoke-Git $script:F.repo worktree remove $copy | Out-Null
+            $null = New-Item -ItemType Directory -Force -Path $copy
+            Set-Content -LiteralPath (Join-Path $copy 'app.ts') -Value 'x'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-dropped-rewritten' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            $r.removed | Should -Contain 'branch worktree-w-dropped-rewritten'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'keeps a copy whose base cannot be fetched, naming why, even where its work did land' {
+            $copy = New-WorkerCopy $script:F 'w-unreadable' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            Publish-Rewritten $script:F 'worktree-w-unreadable'
+            Invoke-Git $script:F.repo remote set-url origin (Join-Path $script:F.root 'gone.git') | Out-Null
+
+            $r = Remove-WorkerCopy -WorkerId 'w-unreadable' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike 'its base origin/main could not be fetched (*) - whether its commits already landed is unread, so it is kept'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+            Invoke-Git $script:F.repo branch --list 'worktree-w-unreadable' | Should -Not -BeNullOrEmpty
+        }
+    }
+
     # A cold reviewer is cut from the commit under review, which is usually the helper's own and on
     # no remote yet. That commit is the reviewer's base, never its own work.
     Context 'a copy whose base is a commit id' {
