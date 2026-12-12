@@ -1283,8 +1283,10 @@ function Get-UsageWorkerGate {
 # moving through its own work and nothing writes that back - the record said `dispatched`, and the
 # pulse said `starting`, for a worker sitting on its second review-gate park. So for those stages the
 # `gate` Get-UsageRunning attached decides: a run with no outcome is running checks or parked on a
-# decision, a run with one has finished its checks, and no run on the branch is working on the
-# brief. A gate that could not be read says `phase unreadable`, never the stage it would replace.
+# decision, and a run with one is history read as working, exactly as no run on the branch is -
+# the branch outlives one run, since a relaunch keeps its branch and resets the record to
+# dispatched, and a project-session worker keeps one branch across a run of fixes. A gate that
+# could not be read says `phase unreadable`, never the stage it would replace.
 # Every later stage is written by the Hand after reading the work, so the record answers for it.
 function Get-WorkerPhrase {
     [CmdletBinding()]
@@ -1298,7 +1300,7 @@ function Get-WorkerPhrase {
         $status = "$(Get-JsonField $gate 'status')"
         $signal = "$(Get-JsonField $gate 'signal')"
         if ($status -eq 'has-run') {
-            if ("$(Get-JsonField $gate 'outcome')") { return 'checks finished' }
+            if ("$(Get-JsonField $gate 'outcome')") { return 'working' }
             if ($true -eq (Get-JsonField $gate 'isParked')) { return 'checks parked on a decision' }
             return 'running checks'
         }

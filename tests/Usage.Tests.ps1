@@ -1857,10 +1857,10 @@ help[1]: No run exists for this branch
                 Should -Be '63% session - 1 running: kh-park running checks'
         }
 
-        It 'says a worker whose gate run has an outcome has finished its checks' {
+        It 'reads a finished gate run as history, so the worker reads working' {
             Set-ShimGate (Get-GateRunText -Outcome 'passed')
             Get-UsagePulse -CrewStatePath $script:ParkCrew |
-                Should -Be '63% session - 1 running: kh-park checks finished'
+                Should -Be '63% session - 1 running: kh-park working'
         }
 
         It 'says a worker with no gate run on its branch is working on its brief' {
@@ -1876,7 +1876,7 @@ help[1]: No run exists for this branch
             Get-UsagePulse -CrewStatePath $script:ParkCrew | Should -BeLike '*kh-park running checks'
             Get-UsagePulse -CrewStatePath $script:ParkCrew | Should -BeNullOrEmpty
             Set-ShimGate (Get-GateRunText -Outcome 'passed')
-            Get-UsagePulse -CrewStatePath $script:ParkCrew | Should -BeLike '*kh-park checks finished'
+            Get-UsagePulse -CrewStatePath $script:ParkCrew | Should -BeLike '*kh-park working'
         }
 
         # A stage the Hand writes after reading the work is current, so the gate does not override it.

@@ -85,8 +85,9 @@ kingshand dispatched can be running, so the line says `nothing running` and take
 was dispatched at.** Nothing writes a worker's progress back to its record, so a record saying
 `dispatched` once had the pulse call a worker on its second review-gate park `starting`. While the
 record is at `dispatched` or `implementing`, the gate run on the worker's own branch decides:
-`running checks`, `checks parked on a decision`, `checks finished`, or `working` where its branch
-has no run. **A gate that cannot be read says `phase unreadable`**, never the stage it replaces.
+`running checks` or `checks parked on a decision` while a run is in progress, and `working` where
+its branch has no run in progress - a run that has finished is history, because the branch outlives
+it. **A gate that cannot be read says `phase unreadable`**, never the stage it replaces.
 Once the Hand has moved the record on, the record answers. `Get-WorkerPhrase` owns the mapping.
 
 ## The still-on line
