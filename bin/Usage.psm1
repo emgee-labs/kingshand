@@ -1173,9 +1173,9 @@ function Test-UsageCrewUnfinished {
 #
 # UNLESS THE RECORD HOLDS NO UNFINISHED WORK. Then nothing kingshand dispatched can be running,
 # whatever herdr would have said, so the answer is nothing running and the pulse takes no reading -
-# the King's word, given on a machine where herdr was missing and every tick read for nothing. The
-# record is read straight from the file, never through the liveness that just failed, and a record
-# that cannot be read leaves the answer unknown.
+# the King's word: a machine where herdr cannot be read would otherwise run the probe every tick
+# with nothing to spend it. The record is read straight from the file, never through the liveness
+# that just failed, and a record that cannot be read leaves the answer unknown.
 function Get-UsageRunning {
     [CmdletBinding()]
     param([string]$CrewStatePath = '')
