@@ -52,6 +52,16 @@ BeforeAll {
         $script:PrReply = [pscustomobject]@{ ok = $Ok; text = $Json; error = if ($Ok) { '' } else { 'gh exited 1.' } }
         Mock -ModuleName NightsWatch Invoke-WatchGh { $script:PrReply }
     }
+
+    # Get-HerdrLiveness's answer, in the shape its header owns.
+    function Set-Liveness {
+        param([string]$State, [string[]]$Names = @(), [string]$Read = '', [string]$Evidence = '')
+        $workers = @($Names | ForEach-Object { [pscustomobject]@{ name = $_ } })
+        $script:Liveness = [pscustomobject]@{
+            state = $State; workers = $workers; read = $Read; evidence = $Evidence
+        }
+        Mock -ModuleName NightsWatch Get-HerdrLiveness { $script:Liveness }
+    }
 }
 
 Describe 'the invocation' {
@@ -79,26 +89,20 @@ Describe 'the invocation' {
     }
 
     It 'counts the live workers itself when called as the skill shows' {
-        Mock -ModuleName NightsWatch Get-HerdrLiveness {
-            [pscustomobject]@{ state = 'live'; workers = @([pscustomobject]@{ name = 'w1' }); read = ''; evidence = '' }
-        }
+        Set-Liveness -State 'live' -Names 'w1'
         Test-WatchDispatchSlot -Options $script:Opts | Should -BeTrue
 
-        Mock -ModuleName NightsWatch Get-HerdrLiveness {
-            [pscustomobject]@{ state = 'live'; workers = @([pscustomobject]@{ name = 'w1' }, [pscustomobject]@{ name = 'w2' }); read = ''; evidence = '' }
-        }
+        Set-Liveness -State 'live' -Names 'w1', 'w2'
         Test-WatchDispatchSlot -Options $script:Opts | Should -BeFalse
     }
 
     It 'grants a slot where herdr reads no worker at all' {
-        Mock -ModuleName NightsWatch Get-HerdrLiveness { [pscustomobject]@{ state = 'none'; workers = @(); read = ''; evidence = '' } }
+        Set-Liveness -State 'none'
         Test-WatchDispatchSlot -Options $script:Opts | Should -BeTrue
     }
 
     It 'refuses the slot and names the failed read where liveness is unknown' {
-        Mock -ModuleName NightsWatch Get-HerdrLiveness {
-            [pscustomobject]@{ state = 'unknown'; workers = @(); read = 'agents'; evidence = 'herdr agent list: boom' }
-        }
+        Set-Liveness -State 'unknown' -Read 'agents' -Evidence 'herdr agent list: boom'
         $r = Test-WatchDispatchSlot -Options $script:Opts -WarningVariable w -WarningAction SilentlyContinue
         $r | Should -BeFalse
         "$w" | Should -BeLike '*could not be read (agents)*herdr agent list: boom*'
