@@ -1686,8 +1686,13 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
             } finally { $env:PATH = $saved }
         }
 
+        $script:SavedHome = $env:KINGSHAND_HOME
+        Remove-Item Env:\KINGSHAND_HOME -ErrorAction SilentlyContinue
         $script:Real     = New-RealisticFixture 'realistic'
         $script:RealText = Get-RealisticDigest $script:Real
+    }
+    AfterAll {
+        if ($null -ne $script:SavedHome) { $env:KINGSHAND_HOME = $script:SavedHome }
     }
 
     It 'stays under the limit at this installation''s own size, with a tenth of it to spare' {
@@ -1712,6 +1717,21 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
             Should -BeTrue
         $script:RealText.Contains('worker-task-number-0,') | Should -BeFalse -Because 'not live and not waiting is a count'
         $script:RealText | Should -Not -Match '(?m)^\s*- worker-task-number-0 '
+    }
+
+    # Crew.psm1: a paused worker waits on a relaunch, not on the King, so it must not be named as
+    # waiting on him, and it is not recorded as working either, so it keeps its own line.
+    It 'gives a paused worker read not live its own line rather than naming it as waiting on the King' {
+        $f = New-RealisticFixture 'realistic-paused'
+        $crew = Get-Content -LiteralPath $f.State -Raw | ConvertFrom-Json
+        $crew.workers.'worker-task-number-26'.stage = 'paused'
+        $crew | ConvertTo-Json -Depth 10 | Set-Content -Path $f.State -Encoding utf8
+        $text = Get-RealisticDigest $f
+        $text | Should -Match '(?m)^\s*- worker-task-number-26 .*stage paused, not live'
+        $line = @($text -split "`r?`n" | Where-Object { $_.StartsWith('  Not live, waiting on you - ') })
+        $line.Count | Should -Be 1
+        $line[0] | Should -Not -Match 'paused|worker-task-number-26(,|;|$)'
+        $line[0].Contains('gating: worker-task-number-27, worker-task-number-28') | Should -BeTrue
     }
 
     It 'shares one line between projects whose posture is the same' {

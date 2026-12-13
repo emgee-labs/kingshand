@@ -607,7 +607,8 @@ try {
     # A worker is live or waiting when herdr reads it live, or when its stage is not over - whatever
     # its liveness, so unknown is never read as dead: `dispatched` and `implementing` are recorded as
     # working, which a
-    # worker that is not live needs `rally` for, and `gating`, `ready` and `paused` wait on the King.
+    # worker that is not live needs `rally` for, `gating` and `ready` wait on the King, and `paused`
+    # waits on a relaunch.
     # Test-CrewStageOver in bin\Crew.psm1 owns which stages are over - `landed`, `failed` and
     # `reported` - and the snapshot carries its answer on each worker as `over`. Live ones come
     # first, then the ones recorded as working, then the ones waiting on approval, so the cap below
@@ -655,18 +656,21 @@ try {
     # cap, which is the one thing this list must never do. Only a read that ran can say not live -
     # a worker whose liveness is unknown keeps its full line.
     #
-    # A not-live worker waiting on the King is named by id on one line rather than one line each:
-    # what it waits on is its stage, the same for all of them, and the id is what he answers to.
+    # A not-live worker waiting on the King - `gating` or `ready` - is named by id on one line rather
+    # than one line each: what it waits on is its stage, the same for all of them, and the id is what
+    # he answers to. Any other unfinished stage, `paused` among them, waits on a relaunch rather than
+    # on him, so it keeps its full line.
     #
     # NOT LIVE IS TRUSTED ONLY WHERE LIVENESS WAS READ. The snapshot reads a herdr that answered
     # nothing usable as no live agents, so its `live` is false either way; Get-CrewStale above asks
     # the one liveness reader that tells the two apart. Where that read failed, every unfinished
     # worker keeps its full line, so an unknown read hides nobody.
     $isWorking  = { param($w) "$($w.stage)" -in @('dispatched', 'implementing') }
+    $isAwaiting = { param($w) "$($w.stage)" -in @('gating', 'ready') }
     $notLive    = { param($w) $w.live -eq $false -and -not $script:StaleUnreadable }
-    $fullLine   = @($active | Where-Object { -not (& $notLive $_) })
     $stalled    = @($active | Where-Object { (& $notLive $_) -and (& $isWorking $_) })
-    $awaiting   = @($active | Where-Object { (& $notLive $_) -and -not (& $isWorking $_) })
+    $awaiting   = @($active | Where-Object { (& $notLive $_) -and (& $isAwaiting $_) })
+    $fullLine   = @($active | Where-Object { -not (& $notLive $_) -or -not ((& $isWorking $_) -or (& $isAwaiting $_)) })
     $named      = @($fullLine) + @($awaiting)
 
     # Projects: listed where something is live or waiting - a worker above, a hold on a decision of
