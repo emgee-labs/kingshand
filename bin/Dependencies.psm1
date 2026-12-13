@@ -728,6 +728,11 @@ function Get-PublishedDependencyVersion {
 #
 # A call that cannot be run is unreadable and never pass. A bin\ reader that fails on a call's
 # answer is changed, because failing on it is exactly what bin\ would do.
+#
+# HOW FAR EACH TOOL IS CHECKED. tasks-axi and Claude Code are checked on every read bin\ parses, so
+# they can come back pass. The review gate and herdr are checked only partly - a scratch copy has no
+# real gate run and no live server or workers to answer from - so each always carries an unchecked
+# call and comes back unchecked unless a call changed: their breaking stays blank, and the pin stays.
 # ---------------------------------------------------------------------------------------------
 
 # How long one install may take, and one call to a scratch copy. A hung npm or tool is stopped and
@@ -1025,12 +1030,17 @@ function Add-VersionLineCall {
 # from each answer - `add`, and `hold --kind captain` as HandVerbs files a decision; the dependency
 # check's `list` (count, then each id); the digest's `list --fields 'held,hold_until'` (held and
 # hold_until per row) and `ready --include-held` (count, and the held group's hold_kind); night's
-# watch's `ready` (through Get-WatchReadyItems itself); close-out's `show --full` (the task's id
-# and state); and `done` with `--note` and with `--pr`.
+# watch's `ready` (through Get-WatchReadyItems itself); HandVerbs' `start`, `block --by` and
+# `update --report`; the same two dependency-check reads at `--state in_flight`; close-out's
+# `show --full` (the task's id and state) and its `show` of an id the backlog does not hold (a
+# non-zero exit whose code is NOT_FOUND); `done` with `--note` and with `--pr`; and the data tidy's
+# `list --limit --fields closed` (a whole count, exactly that many rows, each with an id and a
+# state, and a closed date on a done item).
 #
 # Only `ready` goes through a bin\ function. The other reads are inline in their callers
-# (Update-DependencyPins.ps1, Get-SessionStart.ps1) or private to a module (CloseOut.psm1), so
-# they are mirrored here field for field - a change to one of those readers is a change here too.
+# (Update-DependencyPins.ps1, Get-SessionStart.ps1) or private to a module (CloseOut.psm1,
+# DataTidy.psm1), so they are mirrored here field for field - a change to one of those readers is a
+# change here too.
 function Test-TasksAxiBehaviour {
     param(
         [Parameter(Mandatory)]$Tool,
@@ -1052,6 +1062,9 @@ function Test-TasksAxiBehaviour {
     $id     = 'kh-pin-probe'
     $heldId = 'kh-pin-held'
     $prId   = 'kh-pin-pr'
+    $flightId  = 'kh-pin-flight'
+    $blockedId = 'kh-pin-blocked'
+    $missingId = 'kh-pin-missing'
 
     # Runs one call; a call that could not finish is recorded unreadable and answers $null.
     $run = {
@@ -1155,6 +1168,57 @@ function Test-TasksAxiBehaviour {
         & $record $label $why
     }
 
+    # Muster's start, then the dependency check's and the digest's reads of an in-flight check.
+    $label = "tasks-axi start $flightId"
+    if (-not (& $run "tasks-axi add $flightId <title> --kind dependency-check" @(
+            'add', $flightId, 'In flight', '--kind', 'dependency-check'))) { return }
+    if (-not (& $run $label @('start', $flightId))) { return }
+    & $record $label ''
+
+    $label = 'tasks-axi list --kind dependency-check --state in_flight'
+    $r = & $run $label @('list', '--kind', 'dependency-check', '--state', 'in_flight')
+    if ($r) {
+        $doc = Read-ScratchToon $r.all
+        $n = 0
+        $tasks = $null
+        if ($doc -isnot [string] -and $doc.Contains('tasks')) { $tasks = $doc['tasks'] }
+        $why = if ($doc -is [string]) { $doc }
+               elseif (-not $doc.Contains('count') -or -not [int]::TryParse("$($doc['count'])", [ref]$n)) {
+                   'its answer carried no count' }
+               elseif ($n -ne 1) { "its answer counted $n items in flight where one was started" }
+               elseif ($tasks -isnot [System.Collections.IList] -or $tasks.Count -ne 1) {
+                   'its answer counted one item but did not list it under tasks' }
+               elseif ($tasks[0] -isnot [System.Collections.IDictionary] -or "$($tasks[0]['id'])" -ne $flightId) {
+                   "its answer listed an item without the id $flightId" }
+               else { '' }
+        & $record $label $why
+    }
+
+    $label = "tasks-axi list --kind dependency-check --state in_flight --fields 'held,hold_until'"
+    $r = & $run $label @('list', '--kind', 'dependency-check', '--state', 'in_flight', '--fields', 'held,hold_until')
+    if ($r) {
+        $doc = Read-ScratchToon $r.all
+        $tasks = $null
+        if ($doc -isnot [string] -and $doc.Contains('tasks')) { $tasks = $doc['tasks'] }
+        $row = if ($tasks -is [System.Collections.IList] -and $tasks.Count -eq 1) { $tasks[0] } else { $null }
+        $why = if ($doc -is [string]) { $doc }
+               elseif ($row -isnot [System.Collections.IDictionary]) { 'its answer did not list the one item in flight' }
+               elseif (-not $row.Contains('held') -or "$($row['held'])" -notin 'yes', 'no') {
+                   'its answer did not say whether the item is held' }
+               elseif (-not $row.Contains('hold_until')) { 'its answer did not say until when the item is held' }
+               else { '' }
+        & $record $label $why
+    }
+
+    # A decision's work item blocked on its hold, and a worker's report linked, as HandVerbs does both.
+    $label = "tasks-axi block $blockedId --by $heldId"
+    if (-not (& $run "tasks-axi add $blockedId <title>" @('add', $blockedId, 'Blocked work'))) { return }
+    if (-not (& $run $label @('block', $blockedId, '--by', $heldId))) { return }
+    & $record $label ''
+    $label = "tasks-axi update $blockedId --report <path>"
+    if (-not (& $run $label @('update', $blockedId, '--report', "data/$blockedId/report.md"))) { return }
+    & $record $label ''
+
     # Close-out's read of one task: its id and its state.
     $readState = {
         param([string]$Label, [string]$Want)
@@ -1177,17 +1241,85 @@ function Test-TasksAxiBehaviour {
     & $record $label ''
     & $readState "tasks-axi show $id --full, once done" 'done'
 
+    # The data tidy's read of the whole backlog: a whole count, a table of exactly that many rows,
+    # each with an id and a state, and a closed date on the item just closed.
+    $label = "tasks-axi list --limit 1000000 --fields closed"
+    $r = & $run $label @('list', '--limit', '1000000', '--fields', 'closed')
+    if ($r) {
+        $doc = Read-ScratchToon $r.all
+        $count = $null
+        $table = $null
+        $rows = @()
+        if ($doc -isnot [string]) {
+            $count = Get-ToonNumber -Table $doc -Key 'count'
+            $table = Read-ToonTable -Table $doc -Key 'tasks'
+            $rows = @($table.rows)
+        }
+        $probe = @($rows | Where-Object { (Get-ToonText -Table $_ -Key 'id') -ceq $id })
+        $why = if ($doc -is [string]) { $doc }
+               elseif ($null -eq $count) { 'its answer carried no whole count of its items' }
+               elseif (-not $table.present -or $table.shape) { 'its answer carried no readable table of its items' }
+               elseif ($rows.Count -ne $count) { "its answer counted $count items and listed $($rows.Count)" }
+               elseif (@($rows | Where-Object {
+                       -not (Get-ToonText -Table $_ -Key 'id') -or -not (Get-ToonText -Table $_ -Key 'state') }).Count) {
+                   'its answer listed an item with no id or no state' }
+               elseif ($probe.Count -ne 1) { "its answer did not list $id" }
+               elseif (-not (Get-ToonText -Table $probe[0] -Key 'closed')) { "its answer gave $id no closed date" }
+               else { '' }
+        & $record $label $why
+    }
+
     # Close-out's own close, which names the pull request.
     $label = "tasks-axi done $prId --pr <url>"
     if (-not (& $run "tasks-axi add $prId <title>" @('add', $prId, 'Pull request'))) { return }
     if (-not (& $run $label @('done', $prId, '--pr', 'https://github.com/acme/acme-api/pull/1'))) { return }
     & $record $label ''
+
+    # Close-out's read of a key the backlog does not hold: a non-zero exit whose answer says
+    # NOT_FOUND, which is the one failure it reads on to the archive.
+    $label = "tasks-axi show $missingId --full, for an id it does not hold"
+    $r = $null
+    try {
+        $r = Invoke-ScratchProcess -FilePath $exe.Source -Arguments @('show', $missingId, '--full') -WorkingDirectory $queue
+    } catch {
+        $Calls.Add((New-BehaviourCall $label 'unreadable' "could not be run - $($_.Exception.Message)"))
+        return
+    }
+    if ($r.timedOut) {
+        $Calls.Add((New-BehaviourCall $label 'unreadable' "did not answer within $($script:ScratchCallSeconds) seconds"))
+        return
+    }
+    $doc = Read-ScratchToon $r.all
+    $code = if ($doc -is [string]) { '' } else { Get-ToonText -Table $doc -Key 'code' }
+    $why = if ($r.exit -eq 0) { "exited 0 for an id it does not hold" }
+           elseif ($doc -is [string]) { $doc }
+           elseif ($code -cne 'NOT_FOUND') { "its answer gave the code '$code' where NOT_FOUND was expected" }
+           else { '' }
+    & $record $label $why
 }
 
 # The review gate, pointed at a scratch home: its version line, `daemon status` through
 # Get-ReviewGateServiceState, and `axi status` in a scratch repository through Get-GateRunState.
-# Either service state and either run state is a reading; unknown and unreadable are not.
+# Either service state and either run state is a reading; unknown and unreadable are not. A
+# scratch repository has no gate set up, so the fields of a real run are always recorded unchecked.
 function Test-ReviewGateBehaviour {
+    param(
+        [Parameter(Mandatory)]$Pin,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)]$Tool,
+        [Parameter(Mandatory)][string]$Scratch,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Calls
+    )
+
+    try { Test-ReviewGateCalls -Pin $Pin -Version $Version -Tool $Tool -Scratch $Scratch -Calls $Calls }
+    finally {
+        $Calls.Add((New-BehaviourCall "no-mistakes axi status, a real run's fields" 'unchecked' (
+            'a scratch repository has no gate set up, so the run, step, parked and findings fields ' +
+            'Get-GateRunState reads from a real run are never produced - check them by hand')))
+    }
+}
+
+function Test-ReviewGateCalls {
     param(
         [Parameter(Mandatory)]$Pin,
         [Parameter(Mandatory)][string]$Version,
@@ -1225,8 +1357,25 @@ function Test-ReviewGateBehaviour {
 
 # herdr, pointed at a scratch socket: `status --json` through Get-HerdrVersion - the client's
 # version and protocol - and through Get-HerdrServerState, whose running or stopped is a reading and
-# whose unknown is not.
+# whose unknown is not. A scratch socket has no server and no workers, so the agent, pane and
+# workspace answers are always recorded unchecked.
 function Test-HerdrBehaviour {
+    param(
+        [Parameter(Mandatory)][string]$Version,
+        $Protocol = $null,
+        [Parameter(Mandatory)]$Tool,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Calls
+    )
+
+    try { Test-HerdrCalls -Version $Version -Protocol $Protocol -Tool $Tool -Calls $Calls }
+    finally {
+        $Calls.Add((New-BehaviourCall 'herdr agent, pane and workspace answers' 'unchecked' (
+            'a scratch socket has no server and no workers, so the answers bin\Herdr.psm1 reads from them ' +
+            "are never produced - statute step 3's live checks cover them")))
+    }
+}
+
+function Test-HerdrCalls {
     param(
         [Parameter(Mandatory)][string]$Version,
         $Protocol = $null,

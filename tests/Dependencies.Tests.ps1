@@ -902,9 +902,13 @@ Describe 'the weekly pin report exercises a bump the way bin\ calls it' {
 
         $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:HerdrRoot)
 
-        $row.behaviour | Should -Be 'pass' -Because $row.behaviourDetail
-        $row.breaking  | Should -BeFalse
-        @($row.calls | ForEach-Object call) | Should -Be @('herdr status --json, client', 'herdr status --json, server')
+        $row.behaviour | Should -Be 'unchecked' -Because $row.behaviourDetail
+        $row.breaking  | Should -BeNullOrEmpty -Because 'agent, pane and workspace answers are never produced at a scratch socket'
+        @($row.calls | ForEach-Object call) | Should -Be @('herdr status --json, client', 'herdr status --json, server',
+            'herdr agent, pane and workspace answers')
+        @($row.calls | Where-Object result -eq 'pass' | ForEach-Object call) |
+            Should -Be @('herdr status --json, client', 'herdr status --json, server')
+        ($row.calls | Where-Object call -eq 'herdr agent, pane and workspace answers').result | Should -Be 'unchecked'
     }
 
     It 'calls a herdr bump breaking when its status no longer says whether the server runs' {
@@ -933,9 +937,13 @@ Describe 'the weekly pin report exercises a bump the way bin\ calls it' {
 
         $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:GateRoot)
 
-        $row.behaviour | Should -Be 'pass' -Because $row.behaviourDetail
-        $row.breaking  | Should -BeFalse
-        @($row.calls | ForEach-Object call) | Should -Be @('no-mistakes --version', 'no-mistakes daemon status', 'no-mistakes axi status')
+        $row.behaviour | Should -Be 'unchecked' -Because $row.behaviourDetail
+        $row.breaking  | Should -BeNullOrEmpty -Because 'a scratch repository never produces a real run''s fields'
+        @($row.calls | ForEach-Object call) | Should -Be @('no-mistakes --version', 'no-mistakes daemon status',
+            'no-mistakes axi status', "no-mistakes axi status, a real run's fields")
+        @($row.calls | Where-Object result -eq 'pass' | ForEach-Object call) |
+            Should -Be @('no-mistakes --version', 'no-mistakes daemon status', 'no-mistakes axi status')
+        ($row.calls | Where-Object call -eq "no-mistakes axi status, a real run's fields").result | Should -Be 'unchecked'
         $env:USERPROFILE | Should -Be $userHome -Because 'the scratch home is set only while the gate is called'
     }
 
@@ -972,6 +980,29 @@ Describe 'the weekly pin report exercises a bump the way bin\ calls it' {
         @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi hold kh-pin-held --reason <reason> --kind captain'
         @($b.calls | ForEach-Object call) | Should -Contain "tasks-axi list --kind dependency-check --state queued --fields 'held,hold_until'"
         @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi done kh-pin-pr --pr <url>'
+        @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi start kh-pin-flight'
+        @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi list --kind dependency-check --state in_flight'
+        @($b.calls | ForEach-Object call) | Should -Contain "tasks-axi list --kind dependency-check --state in_flight --fields 'held,hold_until'"
+        @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi block kh-pin-blocked --by kh-pin-held'
+        @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi update kh-pin-blocked --report <path>'
+        @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi list --limit 1000000 --fields closed'
+        @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi show kh-pin-missing --full, for an id it does not hold'
+    }
+
+    It 'calls a backlog bump breaking when show answers for an id the backlog does not hold' {
+        # Close-out reads on to the archive only on a failed show that says NOT_FOUND, so a show that
+        # succeeds for a missing id would leave it reading a hold that is not there.
+        Mock -ModuleName Dependencies Install-ScratchDependency {
+            New-AnsweringTool -Directory $Directory -Name 'tasks-axi' -FirstArg 'never' -FirstAnswer '' -Answer 'ok: done'
+        }
+        $pin = [pscustomobject]@{ name = 'tasks-axi'; source = 'npm'; package = 'tasks-axi'; version = '0.2.6'; minimum = $null; protocol = $null }
+
+        $b = Test-DependencyBehaviour -Pin $pin -Version '0.2.7'
+
+        $b.result | Should -Be 'changed'
+        ($b.calls | Where-Object call -eq 'tasks-axi show kh-pin-missing --full, for an id it does not hold').result |
+            Should -Be 'changed'
+        $b.detail | Should -BeLike '*for an id it does not hold - changed: exited 0 for an id it does not hold*'
     }
 
     It 'calls a backlog bump breaking when a call bin\ makes now fails' {
