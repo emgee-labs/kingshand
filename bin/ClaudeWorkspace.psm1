@@ -30,8 +30,9 @@ Import-Module (Join-Path $PSScriptRoot 'Index.psm1')
 #   additionalDirectories: [...]     was --add-dir <briefdir>
 #
 #   hooks.PermissionRequest          the folder-edit grant, never a flag - see below
-#   permissions.allow: ['Monitor']   the Monitor tool, never a flag - see $script:WorkerAllowRules
+#   permissions.allow: [...]         the Monitor tool and serena's tools - see $script:WorkerAllowRules
 #   env                              the PowerShell tool switch, never a flag - see $script:WorkerEnv
+#   enabledMcpjsonServers: [...]     the project's own MCP servers - see Get-ProjectMcpServers
 #
 # It must be written INTO THE WORKTREE, not the repo. A worktree is a fresh checkout with no
 # .claude directory of its own, and settings.local.json is usually untracked, so nothing carries
@@ -53,13 +54,90 @@ Import-Module (Join-Path $PSScriptRoot 'Index.psm1')
 # that tool (Claude Code's permissions documentation, "Match all uses of a tool"), and an untracked
 # settings.local.json applies its allow rules without the folder-trust step. Widening this list is
 # a decision of its own, not a convenience.
-$script:WorkerAllowRules = @('Monitor')
+#
+# mcp__serena__* is every tool of the serena MCP server, which otherwise asks on each use and parked
+# a worker's review twice. The King chose a lasting allowance for it over answering each prompt.
+# The permissions documentation: "To match every tool from an MCP server, write mcp__<server>__*",
+# and an allow glob is honoured only after a literal mcp__<server>__ prefix, so this names one
+# server and no other. Where a machine has no serena server the rule matches nothing.
+$script:WorkerAllowRules = @('Monitor', 'mcp__serena__*')
 
 # The environment every worker gets. On macOS and Linux Claude Code's PowerShell tool is opt-in, and
 # every command a brief or a skill hands a worker is written as PowerShell, so a worker without it
 # has only a Bash tool to run them through. On Windows the variable changes nothing for an ordinary
 # account. The Hand's own copy is in the tracked .claude\settings.json.
 $script:WorkerEnv = [ordered]@{ CLAUDE_CODE_USE_POWERSHELL_TOOL = '1' }
+
+# ---------------------------------------------------------------------------------------------
+# The project's own MCP servers, approved by name so no worker stops on Claude Code's server picker.
+#
+# A repository with a .mcp.json at its root makes Claude Code ask which of its servers to enable
+# before the session does anything, and an unattended worker sits on that picker. The settings
+# documentation names the key that answers it ahead of time: enabledMcpjsonServers, "Approve
+# specific servers from a project's .mcp.json", honoured from any settings file. Its MCP page adds
+# that an untracked settings.local.json is applied only in a trusted folder, which the worktree is
+# by the time the worker starts - Grant-ClaudeFolderTrust runs before the spawn.
+#
+# EXACTLY THE SERVERS THE FILE DECLARES, read from its mcpServers names, and never
+# enableAllProjectMcpServers: that key approves whatever the file names at any later moment,
+# including a server a commit adds after this grant was written. No .mcp.json writes nothing about
+# project servers at all.
+#
+# AN UNREADABLE FILE APPROVES NOTHING. A .mcp.json that is there and cannot be read as a JSON object
+# with an object of servers is answered as unreadable, by name, and the caller warns and carries on
+# without approving a single server from it - the worker may then stop on the picker, which is the
+# cost of never guessing at an approval. The file is parsed by System.Text.Json, never scanned.
+#
+#   .state    none        there is no .mcp.json
+#             read        it was read; .servers holds every server name it declares, maybe none
+#             unreadable  it is there and could not be read; .detail says why and names it
+#   .path     the .mcp.json looked for
+#   .servers  the declared names, in the file's order - empty for every state but read
+#   .detail   why, for unreadable, and '' otherwise
+#
+# Never throws on the file's content.
+# ---------------------------------------------------------------------------------------------
+function Get-ProjectMcpServers {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $file = Join-Path $Path '.mcp.json'
+    $say  = {
+        param($state, [string[]]$names, $why)
+        [pscustomobject]@{ state = $state; path = $file; servers = [string[]]@($names); detail = $why }
+    }
+    if (-not (Test-Path -LiteralPath $file)) { return & $say 'none' @() '' }
+    if (Test-Path -LiteralPath $file -PathType Container) {
+        return & $say 'unreadable' @() "$file is a directory, not a file"
+    }
+    try { $text = [IO.File]::ReadAllText($file) }
+    catch { return & $say 'unreadable' @() "$file could not be read ($($_.Exception.Message))" }
+    try { $root = [System.Text.Json.Nodes.JsonNode]::Parse($text.TrimStart([char]0xFEFF)) }
+    catch { return & $say 'unreadable' @() "$file is not valid JSON ($($_.Exception.Message))" }
+    if ($root -isnot [System.Text.Json.Nodes.JsonObject]) {
+        return & $say 'unreadable' @() "$file does not hold a JSON object"
+    }
+    if (-not $root.ContainsKey('mcpServers')) { return & $say 'read' @() '' }
+    $servers = $root['mcpServers']
+    if ($servers -isnot [System.Text.Json.Nodes.JsonObject]) {
+        return & $say 'unreadable' @() "$file has an 'mcpServers' value that is not an object"
+    }
+    & $say 'read' @($servers | ForEach-Object { $_.Key }) ''
+}
+
+# The names to approve for one directory, with an unreadable file reported by name as a warning
+# rather than a throw: the dispatch carries on, approving nothing from it.
+function Get-ApprovedMcpServerNames {
+    param([Parameter(Mandatory)][string]$Path)
+
+    $mcp = Get-ProjectMcpServers -Path $Path
+    if ($mcp.state -eq 'unreadable') {
+        Write-Warning ("The project's MCP server list was not read: $($mcp.detail). No server from it " +
+                       "was approved, so the worker may stop on Claude Code's server prompt.")
+    }
+    if ($mcp.state -ne 'read') { return , [string[]]@() }
+    , [string[]]@($mcp.servers)
+}
 
 function Set-WorkerWorkspaceSettings {
     [CmdletBinding()]
@@ -88,6 +166,8 @@ function Set-WorkerWorkspaceSettings {
         }
         env         = $script:WorkerEnv
     }
+    $servers = Get-ApprovedMcpServerNames -Path $WorktreePath
+    if ($servers.Count -gt 0) { $settings['enabledMcpjsonServers'] = @($servers) }
 
     $target = Join-Path $claudeDir 'settings.local.json'
     $record = Get-WorkerSettingsRecordPath -WorktreePath $WorktreePath
@@ -554,7 +634,7 @@ function Set-HandSettingsEnvValue {
 # ---------------------------------------------------------------------------------------------
 # A worker in the project's OWN checkout, with no worktree: the `fief` skill's warm worker.
 #
-# The grants are the same five, and the difference is whose file they land in. A worktree is a
+# The grants are the same six, and the difference is whose file they land in. A worktree is a
 # fresh checkout kingshand made, so its settings.local.json is kingshand's to write whole. A checkout
 # is the King's, and its settings.local.json may already hold his own `allow` list and anything else
 # he put there. So the file is EDITED rather than written - every key he had survives, the grants
@@ -723,6 +803,30 @@ function New-CheckoutSettingsPlan {
     foreach ($name in $script:WorkerEnv.Keys) {
         if (-not $envBlock.ContainsKey($name)) {
             $envBlock[$name] = [System.Text.Json.Nodes.JsonValue]::Create([string]$script:WorkerEnv[$name])
+        }
+    }
+
+    # The checkout's own MCP servers, appended to any the King already approved, each name once. A
+    # server he rejected stays rejected - Claude Code ranks disabledMcpjsonServers above this key,
+    # and nothing here touches it. No .mcp.json, or one that could not be read, adds no key at all.
+    $servers = Get-ApprovedMcpServerNames -Path $CheckoutPath
+    if ($servers.Count -gt 0) {
+        $approved = $root['enabledMcpjsonServers']
+        if ($null -eq $approved) {
+            $approved = [System.Text.Json.Nodes.JsonArray]::new()
+            $root['enabledMcpjsonServers'] = $approved
+        } elseif ($approved -isnot [System.Text.Json.Nodes.JsonArray]) {
+            throw ("$settingsPath has an 'enabledMcpjsonServers' value that is not a list. " +
+                   "Nothing was changed.")
+        }
+        $known = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        foreach ($n in $approved) {
+            if ($null -ne $n -and $n.GetValueKind() -eq [System.Text.Json.JsonValueKind]::String) {
+                $null = $known.Add($n.GetValue[string]())
+            }
+        }
+        foreach ($s in $servers) {
+            if ($known.Add($s)) { $approved.Add([System.Text.Json.Nodes.JsonNode][System.Text.Json.Nodes.JsonValue]::Create($s)) }
         }
     }
 
@@ -1015,7 +1119,8 @@ function Stop-CheckoutWorker {
     }
 }
 
-Export-ModuleMember -Function Set-WorkerWorkspaceSettings, Get-WorkerSettingsRecordPath,
+Export-ModuleMember -Function Set-WorkerWorkspaceSettings, Get-ProjectMcpServers,
+                              Get-WorkerSettingsRecordPath,
                               Get-WorkerSettingsState, Grant-ClaudeFolderTrust,
                               Resolve-WorkerClaudeFolderEdit,
                               Get-CheckoutSettingsRecordPath, New-CheckoutSettingsPlan,

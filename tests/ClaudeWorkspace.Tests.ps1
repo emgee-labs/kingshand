@@ -98,10 +98,10 @@ Describe 'Set-WorkerWorkspaceSettings writes the two grants that used to be comm
         @($json.permissions.additionalDirectories).Count | Should -Be 0
     }
 
-    It 'allows the Monitor tool, and nothing else, so a worker in Manual mode is not stopped on it' {
+    It 'allows the Monitor tool and serena''s tools, and nothing else, so a worker in Manual mode is not stopped on them' {
         Set-WorkerWorkspaceSettings -WorktreePath $script:Worktree -AdditionalDirectories @('D:\briefs\t-9001') | Out-Null
         $json = Get-Content -LiteralPath $script:Settings -Raw | ConvertFrom-Json
-        @($json.permissions.allow) | Should -Be @('Monitor')
+        @($json.permissions.allow) | Should -Be @('Monitor', 'mcp__serena__*')
         Get-Content -LiteralPath $script:Settings -Raw | Should -Match '"allow"\s*:\s*\['
     }
 
@@ -132,6 +132,152 @@ Describe 'Set-WorkerWorkspaceSettings writes the two grants that used to be comm
         try { Set-WorkerWorkspaceSettings -WorktreePath $absent } catch { $err = $_.Exception.Message }
         $err | Should -Not -BeNullOrEmpty
         $err.Contains($absent) | Should -BeTrue -Because 'the reader has to know which path was wrong'
+    }
+}
+
+# A repository with a .mcp.json shows a picker asking which of its servers to enable, and an
+# unattended worker sits on it. The worker's settings approve exactly the servers the file declares,
+# and serena's tools are allowed outright, so neither stops a worker on a prompt nobody is there for.
+Describe 'a worker''s settings approve the project''s own MCP servers and allow serena''s tools' {
+    BeforeAll {
+        function Set-McpJson {
+            param([Parameter(Mandatory)][string]$Dir, [Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+            [System.IO.File]::WriteAllText((Join-Path $Dir '.mcp.json'), $Text)
+        }
+        function Read-Settings {
+            param([Parameter(Mandatory)][string]$Path)
+            Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+        }
+    }
+
+    BeforeEach {
+        $script:Worktree = New-CaseDir
+        $script:Settings = Join-Path $script:Worktree '.claude\settings.local.json'
+    }
+
+    It 'approves exactly the two servers a .mcp.json declares, never every server' {
+        Set-McpJson $script:Worktree '{ "mcpServers": { "alpha": { "command": "a" }, "beta": { "type": "http", "url": "http://x" } } }'
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $script:Worktree
+        $json = Read-Settings $script:Settings
+        @($json.enabledMcpjsonServers) | Should -Be @('alpha', 'beta')
+        $json.PSObject.Properties.Name | Should -Not -Contain 'enableAllProjectMcpServers'
+    }
+
+    It 'writes a single declared server as a list' {
+        Set-McpJson $script:Worktree '{ "mcpServers": { "alpha": {} } }'
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $script:Worktree
+        Get-Content -LiteralPath $script:Settings -Raw | Should -Match '"enabledMcpjsonServers"\s*:\s*\['
+    }
+
+    It 'writes nothing about project servers where there is no .mcp.json' {
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $script:Worktree -WarningVariable w -WarningAction SilentlyContinue
+        $names = (Read-Settings $script:Settings).PSObject.Properties.Name
+        $names | Should -Not -Contain 'enabledMcpjsonServers'
+        $names | Should -Not -Contain 'enableAllProjectMcpServers'
+        @($w).Count | Should -Be 0
+        (Get-ProjectMcpServers -Path $script:Worktree).state | Should -Be 'none'
+    }
+
+    It 'writes nothing about project servers where the .mcp.json declares none' {
+        Set-McpJson $script:Worktree '{ "mcpServers": {} }'
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $script:Worktree
+        (Read-Settings $script:Settings).PSObject.Properties.Name | Should -Not -Contain 'enabledMcpjsonServers'
+        $r = Get-ProjectMcpServers -Path $script:Worktree
+        $r.state | Should -Be 'read'
+        @($r.servers).Count | Should -Be 0
+    }
+
+    It 'reports an unreadable .mcp.json by name, approves nothing, and still writes the settings' {
+        Set-McpJson $script:Worktree '{ "mcpServers": { "alpha": '
+        $mcp = Join-Path $script:Worktree '.mcp.json'
+        $returned = Set-WorkerWorkspaceSettings -WorktreePath $script:Worktree -WarningVariable w -WarningAction SilentlyContinue
+        $returned | Should -Be $script:Settings
+        @($w).Count | Should -Be 1
+        "$($w[0])".Contains($mcp) | Should -BeTrue -Because 'the reader has to know which file could not be read'
+        "$($w[0])" | Should -BeLike '*not read*'
+        $json = Read-Settings $script:Settings
+        $json.PSObject.Properties.Name | Should -Not -Contain 'enabledMcpjsonServers'
+        $json.PSObject.Properties.Name | Should -Not -Contain 'enableAllProjectMcpServers'
+        @($json.permissions.allow) | Should -Contain 'mcp__serena__*'
+    }
+
+    It 'answers unreadable, naming the file and approving nothing, for <name>' -ForEach @(
+        @{ name = 'a file that is not JSON';         text = 'not json';                why = '*not valid JSON*' }
+        @{ name = 'an empty file';                   text = '';                        why = '*not valid JSON*' }
+        @{ name = 'JSON that is not an object';      text = '["alpha"]';               why = '*not hold a JSON object*' }
+        @{ name = 'JSON null';                       text = 'null';                    why = '*not hold a JSON object*' }
+        @{ name = 'servers that are not an object';  text = '{ "mcpServers": ["a"] }'; why = '*''mcpServers'' value that is not an object*' }
+    ) {
+        Set-McpJson $script:Worktree $text
+        $r = Get-ProjectMcpServers -Path $script:Worktree
+        $r.state | Should -Be 'unreadable'
+        @($r.servers).Count | Should -Be 0
+        $r.detail | Should -BeLike $why
+        $r.detail.Contains((Join-Path $script:Worktree '.mcp.json')) | Should -BeTrue
+    }
+
+    It 'answers unreadable for a .mcp.json that is a directory' {
+        $null = New-Item -ItemType Directory -Path (Join-Path $script:Worktree '.mcp.json')
+        $r = Get-ProjectMcpServers -Path $script:Worktree
+        $r.state  | Should -Be 'unreadable'
+        $r.detail | Should -BeLike '*is a directory*'
+    }
+
+    It 'allows every tool of the serena server in every worker''s settings' {
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $script:Worktree
+        @((Read-Settings $script:Settings).permissions.allow) | Should -Contain 'mcp__serena__*'
+    }
+
+    Context 'in the project''s own checkout, where the settings file is merged' {
+        BeforeEach {
+            $script:Checkout = New-CaseDir
+            $script:CSettings = Join-Path $script:Checkout '.claude\settings.local.json'
+            $script:Record = Join-Path (New-CaseDir) 'checkout-settings.json'
+            New-Item -ItemType Directory -Force -Path (Split-Path $script:CSettings -Parent) | Out-Null
+        }
+
+        It 'keeps every server already approved and every rejection, and adds each declared one once' {
+            [System.IO.File]::WriteAllText($script:CSettings,
+                '{ "enabledMcpjsonServers": ["beta", "gamma"], "disabledMcpjsonServers": ["delta"] }')
+            Set-McpJson $script:Checkout '{ "mcpServers": { "alpha": {}, "beta": {}, "delta": {} } }'
+            $plan = New-CheckoutSettingsPlan -CheckoutPath $script:Checkout -RecordPath $script:Record
+            $null = Set-CheckoutWorkerSettings -Plan $plan
+            $json = Read-Settings $script:CSettings
+            @($json.enabledMcpjsonServers)  | Should -Be @('beta', 'gamma', 'alpha', 'delta')
+            @($json.disabledMcpjsonServers) | Should -Be @('delta')
+        }
+
+        It 'approves nothing from an unreadable .mcp.json, says so by name, and still plans the rest' {
+            [System.IO.File]::WriteAllText($script:CSettings, '{ "enabledMcpjsonServers": ["beta"] }')
+            Set-McpJson $script:Checkout 'not json'
+            $plan = New-CheckoutSettingsPlan -CheckoutPath $script:Checkout -RecordPath $script:Record `
+                        -WarningVariable w -WarningAction SilentlyContinue
+            "$($w[0])".Contains((Join-Path $script:Checkout '.mcp.json')) | Should -BeTrue
+            $null = Set-CheckoutWorkerSettings -Plan $plan
+            $json = Read-Settings $script:CSettings
+            @($json.enabledMcpjsonServers) | Should -Be @('beta')
+            @($json.permissions.allow)     | Should -Contain 'mcp__serena__*'
+        }
+
+        It 'refuses an approved-server value that is not a list, changing nothing' {
+            $text = '{ "enabledMcpjsonServers": "alpha" }'
+            [System.IO.File]::WriteAllText($script:CSettings, $text)
+            Set-McpJson $script:Checkout '{ "mcpServers": { "alpha": {} } }'
+            { New-CheckoutSettingsPlan -CheckoutPath $script:Checkout -RecordPath $script:Record } |
+                Should -Throw '*''enabledMcpjsonServers'' value that is not a list*'
+            Test-Path -LiteralPath $script:Record | Should -BeFalse
+            [System.IO.File]::ReadAllText($script:CSettings) | Should -Be $text
+        }
+
+        It 'puts the file back byte for byte at cleanup, approvals and all' {
+            $original = '{ "enabledMcpjsonServers": ["beta"] }'
+            [System.IO.File]::WriteAllText($script:CSettings, $original)
+            Set-McpJson $script:Checkout '{ "mcpServers": { "alpha": {} } }'
+            $plan = New-CheckoutSettingsPlan -CheckoutPath $script:Checkout -RecordPath $script:Record
+            $null = Set-CheckoutWorkerSettings -Plan $plan
+            $null = Restore-CheckoutWorkerSettings -RecordPath $script:Record
+            [System.IO.File]::ReadAllText($script:CSettings) | Should -Be $original
+        }
     }
 }
 
@@ -696,7 +842,7 @@ Describe 'the permission file in a checkout is backed up, edited and put back' {
                     -AdditionalDirectories @('D:\data\acme-api-session')
         $null = Set-CheckoutWorkerSettings -Plan $plan
         $json = Get-Content -LiteralPath $script:Settings -Raw | ConvertFrom-Json
-        @($json.permissions.allow)                 | Should -Be @('Bash(npm test)', 'Monitor')
+        @($json.permissions.allow)                 | Should -Be @('Bash(npm test)', 'Monitor', 'mcp__serena__*')
         $json.env.A                                | Should -Be '1'
         $json.permissions.defaultMode              | Should -Be 'bypassPermissions'
         @($json.permissions.additionalDirectories) | Should -Be @('D:\data\acme-api-session')
@@ -776,20 +922,20 @@ Describe 'the permission file in a checkout is backed up, edited and put back' {
         [System.IO.File]::ReadAllText($script:Settings) | Should -Be $json
     }
 
-    It 'never writes allow: [null] where there was no allow list - only the worker''s own rule' {
+    It 'never writes allow: [null] where there was no allow list - only the worker''s own rules' {
         $plan = New-CheckoutSettingsPlan -CheckoutPath $script:Checkout -RecordPath $script:Record `
                     -AdditionalDirectories @('D:\brief')
         $null = Set-CheckoutWorkerSettings -Plan $plan
         $json = Get-Content -LiteralPath $script:Settings -Raw | ConvertFrom-Json
-        @($json.permissions.allow) | Should -Be @('Monitor')
+        @($json.permissions.allow) | Should -Be @('Monitor', 'mcp__serena__*')
     }
 
-    It 'does not add Monitor a second time where the King already allows it' {
-        Set-Original '{ "permissions": { "allow": ["Monitor", "Bash(ls)"] } }'
+    It 'does not add a rule a second time where the King already allows it' {
+        Set-Original '{ "permissions": { "allow": ["Monitor", "Bash(ls)", "mcp__serena__*"] } }'
         $plan = New-CheckoutSettingsPlan -CheckoutPath $script:Checkout -RecordPath $script:Record
         $null = Set-CheckoutWorkerSettings -Plan $plan
         $json = Get-Content -LiteralPath $script:Settings -Raw | ConvertFrom-Json
-        @($json.permissions.allow) | Should -Be @('Monitor', 'Bash(ls)')
+        @($json.permissions.allow) | Should -Be @('Monitor', 'Bash(ls)', 'mcp__serena__*')
     }
 
     It 'takes the Monitor rule back at cleanup, leaving the King''s allow list byte for byte' {
@@ -810,7 +956,7 @@ Describe 'the permission file in a checkout is backed up, edited and put back' {
         $plan = New-CheckoutSettingsPlan -CheckoutPath $script:Checkout -RecordPath $script:Record
         $null = Set-CheckoutWorkerSettings -Plan $plan
         @((Get-Content -LiteralPath $script:Settings -Raw | ConvertFrom-Json).permissions.allow) |
-            Should -Be @('Monitor')
+            Should -Be @('Monitor', 'mcp__serena__*')
 
         $null = Restore-CheckoutWorkerSettings -RecordPath $script:Record
         Test-Path -LiteralPath $script:Settings | Should -BeFalse
