@@ -2151,7 +2151,7 @@ Describe 'stale worker records get a line of their own' {
 
     It 'says the stale count is unreadable and sets nothing aside when liveness cannot be read' {
         $text = Get-DigestWithHerdr (New-StaleFixture 'stale-unknown') $script:Broken
-        $text | Should -Match 'STALE-WORKERS: unreadable, so none was set aside - Whether any worker is live could not be read'
+        $text.Contains('STALE-WORKERS: unreadable (liveness unknown) - none set aside; Get-CrewStale says why.') | Should -BeTrue
         $text.Contains('- gone-and-old') | Should -BeTrue -Because 'an unknown read hides nobody'
         $text.Contains('- parked-and-old') | Should -BeTrue
         $text.Contains(' stale, ') | Should -BeFalse

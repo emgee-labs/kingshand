@@ -630,11 +630,12 @@ try {
                           "$($stale.Count - $auto) ask. Get-CrewStale lists them, Move-CrewToArchive moves one.")
         }
     } catch {
-        # Cut short, as the LEFTOVERS line is: the digest is built to a fixed limit, and
-        # Get-CrewStale gives the full reason to whoever runs it.
-        $why = Format-Fault $_.Exception.Message
-        if ($why.Length -gt 90) { $why = $why.Substring(0, 90) + '...' }
-        $staleLine = '  STALE-WORKERS: unreadable, so none was set aside - ' + $why
+        # Named in a few words rather than quoted: the digest is built to a fixed limit with little
+        # room left, and Get-CrewStale gives the full reason to whoever runs it. The liveness
+        # refusal is Crew.psm1's own sentence, so it is told apart by its own opening words.
+        $what = if ("$($_.Exception.Message)".StartsWith('Whether any worker is live could not be read')) {
+            'liveness unknown' } else { 'read failed' }
+        $staleLine = "  STALE-WORKERS: unreadable ($what) - none set aside; Get-CrewStale says why."
         $script:StaleUnreadable = $true
     }
     $isLive   = { param($w) $w.live -eq $true }
