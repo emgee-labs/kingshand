@@ -1094,7 +1094,8 @@ Describe 'Stop-CheckoutWorker drops the record''s index line from the installati
         $record   = Join-Path $data 'acme-api-session\checkout-settings.json'
         $plan = New-CheckoutSettingsPlan -CheckoutPath $checkout -RecordPath $record
         $null = Set-CheckoutWorkerSettings -Plan $plan
-        $null = Add-IndexEntry -Path $record -Summary 'checkout settings record' -Project 'acme-api' -DataPath $data
+        $null = Add-IndexEntry -Path $record -Summary 'checkout settings record' -Project 'acme-api' `
+                    -DataPath $data
         $other = Join-Path $data 'notes.md'
         Set-Content -LiteralPath $other -Value 'n'
         $null = Add-IndexEntry -Path $other -Summary 'unrelated root file' -DataPath $data

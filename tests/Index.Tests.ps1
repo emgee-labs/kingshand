@@ -618,7 +618,8 @@ Describe 'a removal touches only the index it is pointed at' {
         @((Remove-IndexEntry -Missing -DataPath $data).removed) | Should -Be @('data\shared.md')
         Get-ListingIndexes -DataPath $data | Should -Be @('acme', 'beta')
 
-        @((Remove-IndexEntry -Missing -Project 'beta' -DataPath $data).removed) | Should -Be @('data\shared.md')
+        @((Remove-IndexEntry -Missing -Project 'beta' -DataPath $data).removed) |
+            Should -Be @('data\shared.md')
         Get-ListingIndexes -DataPath $data | Should -Be @('acme')
     }
 
@@ -636,7 +637,8 @@ Describe 'a removal touches only the index it is pointed at' {
         Remove-Item -LiteralPath (Join-Path $data 'shared.md') -Force
         $before = Get-IndexTexts -DataPath $data
 
-        { Remove-IndexEntry -Missing -Project 'acme' -All -DataPath $data } | Should -Throw '*-Project and -All*'
+        { Remove-IndexEntry -Missing -Project 'acme' -All -DataPath $data } |
+            Should -Throw '*-Project and -All*'
         (Get-IndexTexts -DataPath $data).Values | Sort-Object | Should -Be ($before.Values | Sort-Object)
     }
 
@@ -649,7 +651,8 @@ Describe 'a removal touches only the index it is pointed at' {
 
         { Remove-IndexEntry -Path 'data\shared.md' -Project $none -Force -DataPath $data } |
             Should -Throw '*-Project was passed empty*'
-        { Remove-IndexEntry -Missing -Project '  ' -DataPath $data } | Should -Throw '*-Project was passed empty*'
+        { Remove-IndexEntry -Missing -Project '  ' -DataPath $data } |
+            Should -Throw '*-Project was passed empty*'
         (Get-IndexTexts -DataPath $data).Values | Sort-Object | Should -Be ($before.Values | Sort-Object)
     }
 
