@@ -58,8 +58,11 @@ for an ambiguous item and never invents work - regency's last limit is the same 
 Work the pool in the queue's own order, through `muster` exactly as with the King present on a
 `+yolo` project: Step 2 writes the brief [rule:muster/brief-contents], Step 4 dispatches and arms
 the wait [rule:muster/arm-watch]. Before each dispatch
-take `Test-WatchDispatchSlot` and a usage reading - `## The usage window` - and dispatch only where
-both allow it. The dispatcher's own refusal near the limit still applies on top.
+take `Test-WatchDispatchSlot -Options $opts` and a usage reading - `## The usage window` - and
+dispatch only where both allow it. It counts the live workers from herdr itself, and **a liveness
+read that comes back unknown refuses the slot** with a warning naming why: record that once and
+dispatch nothing until a read succeeds. The dispatcher's own refusal near the limit still applies
+on top.
 
 ## Landing and merging
 
