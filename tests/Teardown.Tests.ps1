@@ -2296,6 +2296,22 @@ Describe 'Start-WorkerRelaunch' {
         (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
     }
 
+    It 'sends nothing and leaves the record when herdr starts no worker' {
+        Add-Transcript
+        Mock -ModuleName Teardown Start-HerdrAgent { $null }
+        { & $script:Relaunch } | Should -Throw '*herdr started no worker in pane p9*'
+        @($script:Sent) | Should -Be @('server')
+        (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
+    }
+
+    It 'sends nothing, not even /resume, to a worker that starts on a prompt' {
+        Add-Transcript
+        Mock -ModuleName Teardown Get-HerdrAgentState { 'blocked' }
+        { & $script:Relaunch } | Should -Throw '*blocked on a prompt in pane p9 - read it before answering*'
+        @($script:Sent) | Should -Be @('server')
+        (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
+    }
+
     It 'leaves the record as it was when the prompt bounces' {
         $script:PromptBlocked = $true
         { & $script:Relaunch } | Should -Throw '*did not take its prompt*'
