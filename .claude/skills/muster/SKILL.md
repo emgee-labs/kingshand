@@ -1485,7 +1485,7 @@ holding on a worker idle on its own background shells, because herdr's wait retu
   A worker reads `idle` for a moment after its prompt is submitted, so a wait armed on `idle`
   alone can return instantly and report a completion that never happened. The dispatcher hands
   back a worker that has already been given its brief; if you submit anything further yourself,
-  wait for `working` first.
+  wait for `working` first - `Watch.ps1 steer` does both [rule:muster/steer-and-watch].
 - If the watch comes back `NO OUTCOME`, re-arm it. A timeout says nothing about the worker;
   assuming it is fine is how the silence starts again - not settled is the absence of an outcome,
   never an outcome of its own.
@@ -1940,19 +1940,22 @@ acted on, which puts the same question to the King a second time. `decree` owns 
 itself, block before close [rule:decree/operating-sequence].
 <!-- rule:muster/answer-route -->
 
-With the answer in hand and recorded, send it to the worker as one prompt, read the screen back,
-and wait for the worker to actually pick the answer up:
+With the answer in hand and recorded, send it to the worker and watch it again, as one call, run
+as one background job like every other watch:
 
 ```powershell
-Import-Module $env:KINGSHAND_HOME\bin\Herdr.psm1 -Force
-Send-HerdrPrompt -Name "<worker id>" -Text "<the decision, and the reason for it>"
-Read-HerdrAgent -Name "<worker id>" -Lines 20
-Wait-HerdrAgent -Name "<worker id>" -Until 'working' -TimeoutMs 120000
+& $env:KINGSHAND_HOME\bin\Watch.ps1 steer <worker id> '<the decision, and the reason for it>'
 ```
 
-**`Send-ConfirmedSteer` from `bin\HandVerbs.psm1` sends it and reads the screen back in one
-call**, refusing a non-empty box exactly as the send does. `landed` on its result means the worker
-was seen working; anything else is the answer not landing yet - run the wait above before arming.
+**Steer a worker with `Watch.ps1 steer` and never as a send followed by a separately armed wait.**
+It sends the text exactly as given through `Send-ConfirmedSteer` from `bin\HandVerbs.psm1`, and
+only where that saw the text taken - the box empty and the worker read working - runs the same
+wait as `Watch.ps1 worker` and prints that wait's one line. Where the text was not taken it prints
+one line naming why and waits on nothing. **Add `-Delivery` wherever Step 4 would arm `delivery`**
+- a worker whose brief runs the review gate - and the wait is `Watch.ps1 delivery`'s instead, so a
+steer always ends in the watch Step 4 gives that worker. The pair was two acts, and the second went
+missing repeatedly while this step said to arm it; one call cannot lose half of itself.
+<!-- rule:muster/steer-and-watch -->
 
 `rally` owns the steer itself [rule:rally/steer] and says why an unchecked one is not a steer at
 all. Three things
@@ -1960,22 +1963,18 @@ about this one in particular. The send is refused outright when that worker's in
 holds text this session did not write - the wake reported `promptBox`, so you already know, and
 `rally` owns what to do about it [rule:rally/input-box-text] rather than `-AllowNonEmptyBox` being
 reached for here. And **the
-worker is working again the moment the answer lands, so re-arm the Step 4 wait** - the wait that
-woke you is spent, and a worker resumed with nothing watching it is the silence this whole layer
-exists to prevent.
+worker is working again the moment the answer lands, so the wait that woke you is spent** - the
+steer's own wait is the re-armed Step 4 wait, and a worker resumed with nothing watching it is the
+silence this whole layer exists to prevent.
 
-**Arm it after that `-Until 'working'` line and never straight after the send.** Step 4's
+**The steer's wait starts only once the confirmation has read the worker working.** Step 4's
 `Never arm the wait immediately after submitting a prompt without accounting for stale state`
 bullet owns why, and this steer is the case it names: the worker still reads `idle` for a moment,
-so a wait armed on the send comes back at once claiming a completion over a worker that has not
-started on the answer yet. Naming `working` is the one wait that is allowed to be the raw one,
-because it is asking for a state the worker has to reach rather than trusting herdr's word for one
-it has stopped in. Where
-`working` never arrives inside those two minutes, the wait came back `$null` and that is two
-things at once: the answer never landed, or herdr stopped answering while the worker took it
-anyway. **Do not report either one - the null does not say which.** Read the screen and check what
-the worker is actually doing, and load `rally` where the screen cannot tell you, rather than arming
-a wait over a worker that may never have taken the answer.
+so a wait armed on the send would come back at once claiming a completion over a worker that has
+not started on the answer yet. **A `NOT STEERED` line is the answer not landing, or not knowably
+landing - do not report either one as a delivered answer.** Read the screen and check what the
+worker is actually doing, and load `rally` where the screen cannot tell you, rather than sending
+the answer again or arming a wait over a worker that may never have taken it.
 
 **The pointer is not cleared here, or anywhere, ever - there is no verb for it.** It named this
 decision before the answer and it names it afterwards; the hold's own close is what records that
@@ -2437,16 +2436,14 @@ For a `direct-PR` worker - a brief with no push-approved bullet - which pushes a
 request itself:
 
 ```powershell
-Import-Module $env:KINGSHAND_HOME\bin\Herdr.psm1 -Force
-Send-HerdrPrompt -Name "<worker id>" -Text "Approved. Push the branch and open the pull request against <base>, then report its full https:// URL. Change nothing else."
+& $env:KINGSHAND_HOME\bin\Watch.ps1 steer <worker id> 'Approved. Push the branch and open the pull request against <base>, then report its full https:// URL. Change nothing else.' -Delivery
 ```
 
 For a `no-mistakes` worker, which must re-enter the pipeline rather than push by hand - the brief
 carrying the push-approved bullet:
 
 ```powershell
-Import-Module $env:KINGSHAND_HOME\bin\Herdr.psm1 -Force
-Send-HerdrPrompt -Name "<worker id>" -Text "Approved. Run the gate line from the push-approved bullet in your brief, exactly as it is written there, so the pipeline pushes and opens the pull request, then report its full https:// URL. Change nothing else."
+& $env:KINGSHAND_HOME\bin\Watch.ps1 steer <worker id> 'Approved. Run the gate line from the push-approved bullet in your brief, exactly as it is written there, so the pipeline pushes and opens the pull request, then report its full https:// URL. Change nothing else.' -Delivery
 ```
 
 **The steer names the brief's own line rather than telling the worker to drop `--skip`.** On a
@@ -2465,12 +2462,13 @@ only one it can take and nothing is being pushed around.
 
 The re-run walks the local steps again against commits that have not changed, then pushes.
 **That re-run is the price of holding the push back, and it is the intended one** - do not drop the
-flags at dispatch to avoid it. Read the screen back afterwards to confirm the steer landed, and
-where the worker is gone or will not take it, `rally` owns the recovery.
+flags at dispatch to avoid it. A `NOT STEERED` line is the steer not landing, and where the worker
+is gone or will not take it, `rally` owns the recovery.
 
 **A steered worker is a working worker again, so arm a fresh Step 4 watch on it before going
-quiet** - `delivery`, since a push runs the gate. The push is not done when the prompt is sent, and
-the watch on the first run ended when that run did.
+quiet** - the `-Delivery` on each steer above is that watch, since a push runs the gate
+[rule:muster/steer-and-watch]. The push is not done when the prompt is sent, and the watch on the
+first run ended when that run did.
 
 **When the steered run finishes, it goes back through Step 6 exactly as the first run did** - the
 same three completion facts, the same parked-decision check - and only then to Step 8a, which

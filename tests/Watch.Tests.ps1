@@ -1,7 +1,8 @@
 #Requires -Version 7.0
 Set-StrictMode -Version Latest
 
-# bin\Watch.psm1 and bin\Watch.ps1 are the Hand's five watches as short commands. What is pinned
+# bin\Watch.psm1 and bin\Watch.ps1 are the Hand's five watches as short commands, and the steer
+# that ends in the worker watch. What is pinned
 # here is the contract the Hand relies on: every outcome the waits underneath can report comes back
 # as its own ONE line naming the outcome and what to do next, nothing is folded into a quieter
 # outcome, and a failure to read or to run is named as that failure.
@@ -976,6 +977,186 @@ Describe 'A cold review request watch' {
         Mock -ModuleName Watch Start-Sleep { throw 'should not wait' }
         $l = Watch-ReviewRequest -Name '..' -DataPath $script:data
         $l | Should -BeLike 'NOT ARMED review*'
+    }
+}
+
+Describe 'The steer verb steers, then waits only where the text was taken' {
+    # Through the public script, with herdr's answers replaced and nothing else: the real
+    # Send-ConfirmedSteer, the real progress wait and the real box reader. The send, the
+    # confirmation and the screen read are the steer's herdr calls; the worker stopping and the
+    # screen it stopped on are the wait's.
+    BeforeAll {
+        $script:Rule = ([string][char]0x2500) * 92
+        $script:Settled = "  Done. Wrote report.md.`n`n$script:Rule`n`u{276F}`u{00A0}`n$script:Rule`n    ? for shortcuts"
+    }
+
+    BeforeEach {
+        Mock -ModuleName HandVerbs Send-HerdrPrompt { [pscustomobject]@{ name = $Name } }
+        Mock -ModuleName HandVerbs Confirm-HerdrPromptTaken { [pscustomobject]@{ taken = $true; outcome = 'taken' } }
+        Mock -ModuleName HandVerbs Read-HerdrAgent { 'the screen' }
+        Mock -ModuleName Herdr Wait-HerdrAgent {
+            [pscustomobject]@{ name = 't-1'; agent_status = 'done'; pane_id = 'p1' }
+        }
+        $s = $script:Settled
+        Mock -ModuleName Herdr Read-HerdrAgentScreen { [pscustomobject]@{ ok = $true; text = $s } }.GetNewClosure()
+    }
+
+    It 'sends the text exactly as given and prints the worker wait''s own line once it was taken' {
+        $given = "  Use the second option - 'as the brief says'.  "
+        $out = @(& $script:WatchScript steer T-1 $given -TimeoutMinutes 1)
+        $out.Count | Should -Be 1
+        Assert-OneLine $out[0]
+        $out[0] | Should -BeLike 'SETTLED T-1 state=done*'
+        Should -Invoke -ModuleName HandVerbs Send-HerdrPrompt -Times 1 -Exactly -ParameterFilter {
+            $Name -ceq 'T-1' -and $Text -ceq $given -and -not $AllowNonEmptyBox
+        }
+        Should -Invoke -ModuleName Herdr Wait-HerdrAgent -Times 1
+    }
+
+    # No -TimeoutMinutes, so both take the module's own default - the path every real arm takes.
+    It 'prints the same line the worker verb prints for the same wake' {
+        $steer  = @(& $script:WatchScript steer T-1 'x')
+        $worker = @(& $script:WatchScript worker T-1)
+        $steer | Should -Be $worker
+    }
+
+    It 'does not wait when the text was not taken, and names why' {
+        Mock -ModuleName HandVerbs Confirm-HerdrPromptTaken { [pscustomobject]@{ taken = $false; outcome = 'unsent' } }
+        $out = @(& $script:WatchScript steer T-1 'x')
+        $out.Count | Should -Be 1
+        Assert-OneLine $out[0]
+        $out[0] | Should -BeLike 'NOT STEERED T-1 - unsent:*Nothing was waited on.*'
+        Should -Invoke -ModuleName Herdr Wait-HerdrAgent -Times 0
+    }
+
+    It 'gives each other outcome the confirmation names its own line, and waits on none' -ForEach @(
+        @{ Outcome = 'blocked';     Like = 'NOT STEERED T-1 - blocked:*interactive prompt*' }
+        @{ Outcome = 'not-started'; Like = 'NOT STEERED T-1 - not-started:*may or may not*' }
+        @{ Outcome = 'unreadable';  Like = 'NOT STEERED T-1 - unreadable:*unknown*' }
+        @{ Outcome = 'gone';        Like = 'NOT STEERED T-1 - gone:*' }
+        @{ Outcome = 'sideways';    Like = "NOT STEERED T-1 - *does not know ('sideways')*" }
+    ) {
+        $o = $Outcome
+        Mock -ModuleName HandVerbs Confirm-HerdrPromptTaken { [pscustomobject]@{ taken = $false; outcome = $o } }.GetNewClosure()
+        $out = @(& $script:WatchScript steer T-1 'x')
+        $out.Count | Should -Be 1
+        Assert-OneLine $out[0]
+        $out[0] | Should -BeLike $Like
+        $out[0] | Should -BeLike '*Nothing was waited on.*'
+        Should -Invoke -ModuleName Herdr Wait-HerdrAgent -Times 0
+    }
+
+    It 'reports a refused send on its own line, confirms nothing and waits on nothing' {
+        Mock -ModuleName HandVerbs Send-HerdrPrompt { throw "Refusing to submit a prompt at worker 't-1': its prompt box already holds text" }
+        $out = @(& $script:WatchScript steer T-1 'x')
+        $out.Count | Should -Be 1
+        Assert-OneLine $out[0]
+        $out[0] | Should -BeLike 'NOT STEERED T-1 - the send was refused:*prompt box already holds text*Nothing was waited on.*'
+        Should -Invoke -ModuleName HandVerbs Confirm-HerdrPromptTaken -Times 0
+        Should -Invoke -ModuleName Herdr Wait-HerdrAgent -Times 0
+    }
+
+    It 'reports a send herdr refused on a blocked worker as refused, and waits on nothing' {
+        Mock -ModuleName HandVerbs Send-HerdrPrompt { [pscustomobject]@{ blocked = $true; error = 'agent_blocked' } }
+        $out = @(& $script:WatchScript steer T-1 'x')
+        $out[0] | Should -BeLike 'NOT STEERED T-1 - the send was refused:*blocked*agent_blocked*'
+        Should -Invoke -ModuleName Herdr Wait-HerdrAgent -Times 0
+    }
+
+    It 'says the confirmation could not be read, never that the text was refused or taken' {
+        Mock -ModuleName HandVerbs Confirm-HerdrPromptTaken { throw 'herdr is not answering' }
+        $out = @(& $script:WatchScript steer T-1 'x')
+        $out[0] | Should -BeLike 'NOT STEERED T-1 - the text was sent, but whether it was taken could not be read: herdr is not answering*'
+        $out[0] | Should -Not -BeLike '*refused*'
+        Should -Invoke -ModuleName Herdr Wait-HerdrAgent -Times 0
+    }
+
+    It 'still waits where only the screen read after a taken steer failed' {
+        Mock -ModuleName HandVerbs Read-HerdrAgent { throw 'herdr is not answering' }
+        $out = @(& $script:WatchScript steer T-1 'x' -TimeoutMinutes 1)
+        $out[0] | Should -BeLike 'SETTLED T-1 state=done*'
+    }
+
+    # The delivery form: the gate reading comes from the real reader over a document no-mistakes
+    # would print, with only the tool's own call replaced.
+    Context 'with -Delivery' {
+        BeforeEach {
+            $doc = @'
+run:
+  id: "01M4WATCHEXAMPLE0000000000"
+  branch: feature-x
+  status: completed
+  head: abc1234d
+  pr: https://github.com/acme/acme-api/pull/7
+  findings: 0 info
+  steps[1]{step,status,findings,duration_ms}:
+    review,completed,0,406657
+outcome: passed
+'@
+            Mock -ModuleName GateRun Invoke-NoMistakesAxi {
+                [pscustomobject]@{ ok = $true; value = $doc; exitCode = 0; errorText = ''; error = '' }
+            }.GetNewClosure()
+            $script:Repo = Join-Path $TestDrive 'acme-api'
+        }
+
+        It 'runs the delivery watch after a taken steer and prints exactly its line' {
+            $steer = @(& $script:WatchScript steer T-1 'x' -Delivery -RepoPath $script:Repo -Branch feature-x)
+            $steer.Count | Should -Be 1
+            $steer[0] | Should -BeLike 'SETTLED T-1 state=done*Its gate: PASSED gate on feature-x*'
+            $deliver = @(& $script:WatchScript delivery T-1 -RepoPath $script:Repo -Branch feature-x)
+            $steer | Should -Be $deliver
+        }
+
+        It 'takes the worktree and branch from the durable record' {
+            $path = Join-Path $TestDrive 'crew-steer.json'
+            $s = New-CrewState
+            Add-CrewWorker -State $s -WorkerId 'T-1' -Ticket 'T-1' -Kind 'adhoc' -Repo 'acme-api' `
+                -Worktree $script:Repo -Branch 'feature-x' -Base 'main' -Brief 'C:\b.md'
+            Save-CrewState -State $s -Path $path
+            $out = @(& $script:WatchScript steer T-1 'x' -Delivery -StatePath $path)
+            $out[0] | Should -BeLike 'SETTLED T-1*Its gate: PASSED gate on feature-x*'
+        }
+
+        It 'sends nothing where the record has no such worker' {
+            $out = @(& $script:WatchScript steer T-404 'x' -Delivery -StatePath (Join-Path $TestDrive 'none.json'))
+            $out.Count | Should -Be 1
+            $out[0] | Should -BeLike 'NOT ARMED steer T-404*has no worker T-404*nothing was sent*Next:*'
+            Should -Invoke -ModuleName HandVerbs Send-HerdrPrompt -Times 0
+        }
+
+        It 'waits on nothing, gate included, where the text was not taken' {
+            Mock -ModuleName HandVerbs Confirm-HerdrPromptTaken { [pscustomobject]@{ taken = $false; outcome = 'unsent' } }
+            $out = @(& $script:WatchScript steer T-1 'x' -Delivery -RepoPath $script:Repo -Branch feature-x)
+            $out[0] | Should -BeLike 'NOT STEERED T-1 - unsent:*'
+            Should -Invoke -ModuleName GateRun Invoke-NoMistakesAxi -Times 0
+            Should -Invoke -ModuleName Herdr Wait-HerdrAgent -Times 0
+        }
+    }
+
+    It 'answers one line and sends nothing when no worker or no text is given' {
+        @(& $script:WatchScript steer) | Should -BeLike 'NOT ARMED steer - no worker id*'
+        $out = @(& $script:WatchScript steer T-1)
+        $out.Count | Should -Be 1
+        $out[0] | Should -BeLike 'NOT ARMED steer T-1 - no text was given*Next:*'
+        Should -Invoke -ModuleName HandVerbs Send-HerdrPrompt -Times 0
+    }
+}
+
+Describe 'Watch-Steer' {
+    It 'names a steer that threw, rather than reading it as taken or refused' {
+        Mock -ModuleName Watch Send-ConfirmedSteer { throw 'module not loaded' }
+        Mock -ModuleName Watch Wait-HerdrAgentProgress { throw 'should not wait' }
+        $l = Watch-Steer -Name 'T-1' -Text 'x'
+        Assert-OneLine $l
+        $l | Should -BeLike 'WATCH FAILED steer T-1 - the steer threw: module not loaded*Nothing was waited on*'
+    }
+
+    It 'says it cannot read a steer that returned nothing, and waits on nothing' {
+        Mock -ModuleName Watch Send-ConfirmedSteer { }
+        Mock -ModuleName Watch Wait-HerdrAgentProgress { throw 'should not wait' }
+        $l = Watch-Steer -Name 'T-1' -Text 'x'
+        Assert-OneLine $l
+        $l | Should -BeLike 'UNREADABLE steer T-1*Nothing was waited on*'
     }
 }
 

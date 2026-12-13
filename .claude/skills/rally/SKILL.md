@@ -311,9 +311,10 @@ the rule above describes and its stage is left alone.
    trust a state that came from anywhere else.
 
 2. **Steer it.** If the worker is confused, looping, or asking something its brief already
-   answers, send one corrective prompt with `Send-HerdrPrompt` and read the screen back to
-   confirm it landed. This is the cheap step and it comes first now: throwing a dispatch away for
-   something one sentence fixes is waste, and it was the only option before herdr.
+   answers, send one corrective prompt with `Watch.ps1 steer`, which confirms it landed and
+   re-arms the watch that flagged it in the same call [rule:muster/steer-and-watch]. This is the
+   cheap step and it comes first now: throwing a dispatch away for something one sentence fixes is
+   waste, and it was the only option before herdr.
 
 3. **A blocked worker is the user's decision, not yours, outside `regency`.** `blocked` means it
    is sitting on an interactive prompt, and herdr will refuse a prompt at that worker until the

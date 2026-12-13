@@ -166,7 +166,8 @@ it again before its reset, so the step pauses on the hold even where `-Threshold
      nothing else - restart it in its existing worktree with `New-HerdrPane` and
      `Start-HerdrAgent`, and send `New-WatchRestartPrompt`, which refuses to be built without
      where the commits are, resume or fresh from `Get-WatchResumeChoice`, every standing direction
-     in full, and what is settled. Re-arm its wait.
+     in full, and what is settled. Send it with `Watch.ps1 steer`, which re-arms its wait in the
+     same call [rule:muster/steer-and-watch].
 
 ## How it ends
 
