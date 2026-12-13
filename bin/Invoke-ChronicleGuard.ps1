@@ -8,12 +8,13 @@
 # that one turn end and asks the Hand to run chronicle and then carry on - once per crossing.
 #
 # WHERE IT SPEAKS. Only in the Hand's own checkout. A `fief` worker runs in that same checkout
-# and cannot be told apart from the Hand here, so the request itself tells a worker to ignore it. `.claude\settings.json` is tracked, so this
-# hook is in every worker's copy of the repository and in the review gate's checkout too, and
-# none of those may ever see a block. It stays silent unless CLAUDE_PROJECT_DIR names the same
-# place as this installation's root (`Test-SamePath` in Paths.psm1), and also wherever that place
-# is a linked git worktree - `.git` there is a file - because a copy with KINGSHAND_HOME unset
-# derives its root from this script's own location, which is always its own project directory.
+# and cannot be told apart from the Hand here, so the request itself tells a worker to ignore it.
+# `.claude\settings.json` is tracked, so this hook is in every worker's copy of the repository and
+# in the review gate's checkout too, and none of those may ever see a block. It stays silent
+# unless CLAUDE_PROJECT_DIR names the same place as this installation's root (`Test-SamePath` in
+# Paths.psm1), and also wherever that place is a linked git worktree - `.git` there is a file -
+# because a copy with KINGSHAND_HOME unset derives its root from this script's own location,
+# which is always its own project directory.
 #
 # THE STATE FILE is `state\chronicle-guard.json` under the root. Absent means on, at the default
 # line. Its keys, every one optional:
