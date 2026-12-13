@@ -5,10 +5,13 @@
   the latest published version, and whether moving to it crosses a breaking line. Also the one
   owner of the record saying when that weekly check last ran.
 .DESCRIPTION
-  Run plainly it is read-only. It writes nothing - not the manifest, not a cache, not a report file
-  - and installs nothing, so a look at the report does not count as the weekly check. It is for
-  whoever maintains kingshand's releases; the `statute` skill owns the procedure that acts on its
-  answer.
+  Run plainly it writes nothing of the installation's - not the manifest, not a cache, not a report
+  file - so a look at the report does not count as the weekly check. It installs nothing over this
+  machine's tools: a newer version the version number calls non-breaking is installed into a
+  scratch directory of its own, exercised the way bin\ calls it, and removed again, and that
+  behaviour check decides whether the move is breaking. bin\Dependencies.psm1's behaviour-check
+  section owns what it installs, where, and what each call reads. It is for whoever maintains
+  kingshand's releases; the `statute` skill owns the procedure that acts on its answer.
 
   One row per pin, in manifest order:
 
@@ -18,8 +21,13 @@
     pinnedProtocol  herdr only: the protocol the pinned version speaks
     latestProtocol  herdr only: the protocol the latest version speaks
     move            none | newer | older | unknown
-    breaking        $true when the move crosses a breaking line, $false when it does not, $null
-                    when it could not be told. bin\Dependencies.psm1 owns where that line is.
+    behaviour       pass | changed | unreadable | unchecked - how the newer version answered the
+                    calls bin\ makes - or not-run where there was nothing to exercise
+    behaviourDetail what differed, call by call, or why it was not run
+    calls           one row per call: call, result, detail
+    breaking        $true when the move crosses a breaking line or a call changed, $false only
+                    when neither did and every call passed, $null when it could not be told.
+                    bin\Dependencies.psm1 owns where that line is.
     detail          why `latest` could not be read, empty when it was
 
   A version that could not be read is never filled in. A row with `move` unknown is a row nobody
@@ -59,9 +67,9 @@
 .PARAMETER RecordPath
   The record. Defaults to state\dependency-check.json under Root.
 .EXAMPLE
-  .\bin\Update-DependencyPins.ps1 | Format-Table name, pinned, latest, move, breaking
+  .\bin\Update-DependencyPins.ps1 | Format-Table name, pinned, latest, move, behaviour, breaking
 .EXAMPLE
-  .\bin\Update-DependencyPins.ps1 -Record | Format-Table name, pinned, latest, move, breaking
+  .\bin\Update-DependencyPins.ps1 -Record | Format-Table name, pinned, latest, move, behaviour, breaking
 .EXAMPLE
   .\bin\Update-DependencyPins.ps1 -Due
 #>

@@ -660,19 +660,27 @@ Describe 'the weekly pin report' {
             else { '{"tag_name":"v1.90.0"}' | ConvertFrom-Json }
         }
         Mock -ModuleName Dependencies Invoke-NpmJson { '"0.2.6"' | ConvertFrom-Json }
+        # The behaviour check has its own cases below; here it passes, so the number decides.
+        Mock -ModuleName Dependencies Test-DependencyBehaviour {
+            [pscustomobject]@{ result = 'pass'; calls = [System.Collections.Generic.List[object]]::new(); detail = 'ok' }
+        }
 
         $rows = Get-DependencyPinReport -Root $script:ReportRoot
         $h = @($rows | Where-Object name -eq 'herdr')[0]
-        $h.latest   | Should -Be '0.9.6'
-        $h.move     | Should -Be 'newer'
-        $h.breaking | Should -BeTrue -Because 'the protocol moved from 22 to 23'
+        $h.latest    | Should -Be '0.9.6'
+        $h.move      | Should -Be 'newer'
+        $h.breaking  | Should -BeTrue -Because 'the protocol moved from 22 to 23'
+        $h.behaviour | Should -Be 'not-run' -Because 'a move the number already calls breaking is not installed'
 
         $g = @($rows | Where-Object name -eq 'no-mistakes')[0]
-        $g.latest   | Should -Be '1.90.0'
-        $g.breaking | Should -BeFalse
+        $g.latest    | Should -Be '1.90.0'
+        $g.behaviour | Should -Be 'pass'
+        $g.breaking  | Should -BeFalse
 
         $n = @($rows | Where-Object name -eq 'tasks-axi')[0]
-        $n.move | Should -Be 'none'
+        $n.move      | Should -Be 'none'
+        $n.behaviour | Should -Be 'not-run'
+        Should -Invoke -ModuleName Dependencies Test-DependencyBehaviour -Times 1 -Exactly
     }
 
     It 'reports a latest version it could not read as unknown, and says why' {
@@ -703,6 +711,367 @@ Describe 'the weekly pin report' {
     It 'is what bin\Update-DependencyPins.ps1 runs, against the root it is given' {
         $bad = New-PinRoot -Json '{"x":{"source":"pip","version":"1.0.0"}}'
         { & "$PSScriptRoot\..\bin\Update-DependencyPins.ps1" -Root $bad } | Should -Throw "*'x'*"
+    }
+}
+
+# The behaviour check, driven through the report itself. The publisher's answer is mocked and the
+# scratch install is a stand-in that writes a fake tool into the directory the check hands it, so
+# everything from there on - PATH, the call, bin\'s own reader - is the real code against a tool
+# that answers the way a published version might.
+Describe 'the weekly pin report exercises a bump the way bin\ calls it' {
+    BeforeAll {
+        Import-Module (Join-Path $PSScriptRoot 'TestExecutable.psm1') -Force
+        # The check imports the usage reader when it first needs it; one case stands in for the probe
+        # there, so it is imported up front for that mock to have a command to replace.
+        InModuleScope Dependencies -Parameters @{ Usage = (Join-Path $PSScriptRoot '..\bin\Usage.psm1') } {
+            param($Usage) Import-Module $Usage
+        }
+
+        $script:ClaudeRoot = New-PinRoot -Json '{"claude-code":{"source":"npm","package":"@acme/cli","minimum":"2.1.307"}}'
+        $script:HerdrRoot  = New-PinRoot -Json "{$($script:HerdrEntry)}"
+        $script:GateRoot   = New-PinRoot -Json "{$($script:GhEntry)}"
+
+        # A usage probe's stream-json, shaped as the probe prints it. -Renamed moves the window list
+        # to a key the reader does not know - a schema bump of the kind that broke it once.
+        function New-ProbeReply {
+            param([switch]$Renamed)
+            $windows = [ordered]@{
+                five_hour = [ordered]@{ utilization = 0.08; resetsAt = 1900000000 }
+                seven_day = [ordered]@{ utilization = 0.2;  resetsAt = 1900000000 }
+            }
+            $info = [ordered]@{ status = 'allowed' }
+            if ($Renamed) { $info['windows'] = $windows } else { $info['unifiedWindows'] = $windows }
+            @('{"type":"system","subtype":"init"}',
+              (@{ type = 'rate_limit_event'; rate_limit_info = $info } | ConvertTo-Json -Depth 8 -Compress),
+              '{"type":"result","subtype":"success","result":"ok"}') -join "`n"
+        }
+
+        # A program that prints one file for its first argument and another for anything else, with
+        # the exit code it is given for the second. Written into the scratch directory it is handed.
+        function New-AnsweringTool {
+            param([string]$Directory, [string]$Name, [string]$FirstArg, [string]$FirstAnswer,
+                  [string]$Answer, [int]$Exit = 0, [string]$SecondArg = '', [string]$SecondAnswer = '')
+            New-Item -ItemType Directory -Force -Path $Directory | Out-Null
+            $a = Join-Path $Directory 'first.txt'; Set-Content -LiteralPath $a -Value $FirstAnswer -Encoding utf8NoBOM
+            $c = Join-Path $Directory 'other.txt'; Set-Content -LiteralPath $c -Value $Answer -Encoding utf8NoBOM
+            $cmd = @("if `"%~1`"==`"$FirstArg`" (type `"$a`" & exit /b 0)")
+            $sh  = @("if [ `"`$1`" = `"$FirstArg`" ]; then cat '$a'; exit 0; fi")
+            if ($SecondArg) {
+                $b = Join-Path $Directory 'second.txt'; Set-Content -LiteralPath $b -Value $SecondAnswer -Encoding utf8NoBOM
+                $cmd += "if `"%~1`"==`"$SecondArg`" (type `"$b`" & exit /b 0)"
+                $sh  += "if [ `"`$1`" = `"$SecondArg`" ]; then cat '$b'; exit 0; fi"
+            }
+            $cmd += @("type `"$c`"", "exit /b $Exit")
+            $sh  += @("cat '$c'", "exit $Exit")
+            $exe = New-TestExecutable -Path (Join-Path $Directory $Name) -Cmd $cmd -Sh $sh
+            [pscustomobject]@{ binDir = $Directory; exe = $exe }
+        }
+
+        # Every case starts from a stand-in Claude Code at 2.1.308 that answers the probe as it
+        # always has; a case changes only what it is about.
+        $script:Scratches = [System.Collections.Generic.List[string]]::new()
+        function Use-ClaudeStandIn {
+            param([string]$VersionLine = '2.1.308 (Claude Code)', [switch]$Renamed)
+            $script:StandInVersion = $VersionLine
+            $script:StandInReply   = New-ProbeReply -Renamed:$Renamed
+            Mock -ModuleName Dependencies Invoke-NpmJson { '"2.1.308"' | ConvertFrom-Json }
+            Mock -ModuleName Dependencies Install-ScratchDependency {
+                $script:Scratches.Add($Directory)
+                New-AnsweringTool -Directory $Directory -Name 'claude' -FirstArg '--version' `
+                    -FirstAnswer $script:StandInVersion -Answer $script:StandInReply
+            }
+        }
+        function Get-OnlyRow { param($Rows) $Rows.Count | Should -Be 1; $Rows[0] }
+    }
+
+    It 'calls a bump non-breaking when every call still reads the way bin\ reads it' {
+        Use-ClaudeStandIn
+        $path = $env:PATH; $probe = $env:KINGSHAND_USAGE_PROBE_COMMAND
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:ClaudeRoot)
+
+        $row.move      | Should -Be 'newer'
+        $row.behaviour | Should -Be 'pass' -Because $row.behaviourDetail
+        $row.breaking  | Should -BeFalse
+        @($row.calls | ForEach-Object call) | Should -Be @('claude --version',
+            'the usage probe (claude -p --output-format stream-json ...)')
+        @($row.calls | Where-Object result -ne 'pass').Count | Should -Be 0
+        $env:PATH | Should -Be $path -Because 'the scratch copy is first on PATH only while it is called'
+        $env:KINGSHAND_USAGE_PROBE_COMMAND | Should -Be $probe
+        $scratch = Split-Path $script:Scratches[-1] -Parent
+        $scratch | Should -BeLike "$([IO.Path]::GetTempPath())kh-pin-check-claude-code-*"
+        Test-Path -LiteralPath $scratch | Should -BeFalse -Because 'the scratch directory is removed afterwards'
+    }
+
+    It 'calls a bump breaking when its output changed shape, naming the field bin\ looked for' {
+        Use-ClaudeStandIn -Renamed
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:ClaudeRoot)
+
+        $row.behaviour | Should -Be 'changed'
+        $row.breaking  | Should -BeTrue -Because 'a version number alone never settles it'
+        $row.behaviourDetail | Should -BeLike '*usage probe*changed*no unifiedWindows*'
+        @($row.calls | Where-Object result -eq 'pass' | ForEach-Object call) | Should -Be @('claude --version')
+        Test-Path -LiteralPath (Split-Path $script:Scratches[-1] -Parent) | Should -BeFalse
+    }
+
+    It 'calls a bump breaking when its version line no longer reads' {
+        Use-ClaudeStandIn -VersionLine 'Claude Code, version 2.1.308'
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:ClaudeRoot)
+
+        $row.behaviour | Should -Be 'changed'
+        $row.breaking  | Should -BeTrue
+        $row.behaviourDetail | Should -BeLike "*claude --version - changed:*'Claude Code, version 2.1.308', which names no version*"
+    }
+
+    It 'leaves a bump unsettled, never non-breaking, when it cannot be installed' {
+        Use-ClaudeStandIn
+        Mock -ModuleName Dependencies Install-ScratchDependency {
+            $script:Scratches.Add($Directory); throw 'npm install @acme/cli@2.1.308 exited 1 and said offline'
+        }
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:ClaudeRoot)
+
+        $row.behaviour | Should -Be 'unreadable'
+        $row.breaking  | Should -BeNullOrEmpty
+        $row.behaviourDetail | Should -BeLike '*install claude-code 2.1.308 in a scratch directory - unreadable:*offline*'
+        Test-Path -LiteralPath (Split-Path $script:Scratches[-1] -Parent) | Should -BeFalse
+    }
+
+    It 'leaves a bump unsettled when the install names a program that is not there' {
+        Use-ClaudeStandIn
+        Mock -ModuleName Dependencies Install-ScratchDependency {
+            [pscustomobject]@{ binDir = $Directory; exe = (Join-Path $Directory 'no-such-program.exe') }
+        }
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:ClaudeRoot)
+
+        $row.behaviour | Should -Be 'unreadable'
+        $row.breaking  | Should -BeNullOrEmpty
+        $row.behaviourDetail | Should -BeLike '*named no program that exists*'
+    }
+
+    It 'leaves a bump unsettled when the usage probe could not run at all' {
+        Use-ClaudeStandIn
+        Mock -ModuleName Dependencies Invoke-UsageProbe {
+            [pscustomobject]@{ ok = $false; value = ''; exitCode = $null; error = 'the usage probe did not answer within 45 seconds and was stopped' }
+        }
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:ClaudeRoot)
+
+        $row.behaviour | Should -Be 'unreadable'
+        $row.breaking  | Should -BeNullOrEmpty
+        $row.behaviourDetail | Should -BeLike '*usage probe*unreadable: could not be run - the usage probe did not answer*'
+    }
+
+    It 'does not install a bump the version number already calls breaking' {
+        Use-ClaudeStandIn
+        Mock -ModuleName Dependencies Invoke-NpmJson { '"3.0.0"' | ConvertFrom-Json }
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:ClaudeRoot)
+
+        $row.breaking        | Should -BeTrue
+        $row.behaviour       | Should -Be 'not-run'
+        $row.behaviourDetail | Should -BeLike '*already crosses a breaking line*'
+        Should -Invoke -ModuleName Dependencies Install-ScratchDependency -Times 0 -Exactly
+    }
+
+    It 'refuses a scratch path that already exists, and leaves it and its contents alone' {
+        Use-ClaudeStandIn
+        $taken = Join-Path $TestDrive 'taken-scratch'
+        New-Item -ItemType Directory -Force -Path $taken | Out-Null
+        Set-Content -LiteralPath (Join-Path $taken 'keep.txt') -Value 'not the check''s' -Encoding utf8
+        Mock -ModuleName Dependencies New-ScratchPath { $taken }.GetNewClosure()
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:ClaudeRoot)
+
+        $row.behaviour | Should -Be 'unreadable'
+        $row.breaking  | Should -BeNullOrEmpty
+        $row.behaviourDetail | Should -BeLike '*the scratch directory - unreadable: could not be made*'
+        Get-Content -LiteralPath (Join-Path $taken 'keep.txt') | Should -Be 'not the check''s'
+        Should -Invoke -ModuleName Dependencies Install-ScratchDependency -Times 0 -Exactly
+    }
+
+    It 'checks herdr''s status --json through the readers bin\ uses, at a scratch socket' {
+        Mock -ModuleName Dependencies Invoke-WebJson { '{"version":"0.9.6","protocol":22}' | ConvertFrom-Json }
+        Mock -ModuleName Dependencies Install-ScratchDependency {
+            New-AnsweringTool -Directory $Directory -Name 'herdr' -FirstArg 'never' -FirstAnswer '' `
+                -Answer '{"client":{"version":"0.9.6","protocol":22},"server":{"status":"not_running","running":false}}'
+        }
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:HerdrRoot)
+
+        $row.behaviour | Should -Be 'pass' -Because $row.behaviourDetail
+        $row.breaking  | Should -BeFalse
+        @($row.calls | ForEach-Object call) | Should -Be @('herdr status --json, client', 'herdr status --json, server')
+    }
+
+    It 'calls a herdr bump breaking when its status no longer says whether the server runs' {
+        Mock -ModuleName Dependencies Invoke-WebJson { '{"version":"0.9.6","protocol":22}' | ConvertFrom-Json }
+        Mock -ModuleName Dependencies Install-ScratchDependency {
+            New-AnsweringTool -Directory $Directory -Name 'herdr' -FirstArg 'never' -FirstAnswer '' `
+                -Answer '{"client":{"version":"0.9.6","protocol":22},"server":{"state":"down"}}'
+        }
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:HerdrRoot)
+
+        $row.behaviour | Should -Be 'changed'
+        $row.breaking  | Should -BeTrue
+        $row.behaviourDetail | Should -BeLike '*herdr status --json, server - changed:*without saying whether the server is running*'
+    }
+
+    It 'checks the review gate''s version, daemon status and axi status through bin\''s readers' {
+        Mock -ModuleName Dependencies Invoke-WebJson { '{"tag_name":"v1.90.0"}' | ConvertFrom-Json }
+        Mock -ModuleName Dependencies Install-ScratchDependency {
+            New-AnsweringTool -Directory $Directory -Name 'no-mistakes' `
+                -FirstArg '--version' -FirstAnswer 'no-mistakes version v1.90.0 (abc1234) 2026-01-01T00:00:00Z' `
+                -SecondArg 'daemon' -SecondAnswer 'daemon not running' `
+                -Answer "error: repo not initialized (run 'no-mistakes init' first)" -Exit 1
+        }
+        $userHome = $env:USERPROFILE
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:GateRoot)
+
+        $row.behaviour | Should -Be 'pass' -Because $row.behaviourDetail
+        $row.breaking  | Should -BeFalse
+        @($row.calls | ForEach-Object call) | Should -Be @('no-mistakes --version', 'no-mistakes daemon status', 'no-mistakes axi status')
+        $env:USERPROFILE | Should -Be $userHome -Because 'the scratch home is set only while the gate is called'
+    }
+
+    It 'calls a review gate bump breaking when daemon status answers in a new shape' {
+        Mock -ModuleName Dependencies Invoke-WebJson { '{"tag_name":"v1.90.0"}' | ConvertFrom-Json }
+        Mock -ModuleName Dependencies Install-ScratchDependency {
+            New-AnsweringTool -Directory $Directory -Name 'no-mistakes' `
+                -FirstArg '--version' -FirstAnswer 'no-mistakes version v1.90.0 (abc1234) 2026-01-01T00:00:00Z' `
+                -SecondArg 'daemon' -SecondAnswer 'service: stopped' `
+                -Answer "error: repo not initialized (run 'no-mistakes init' first)" -Exit 1
+        }
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:GateRoot)
+
+        $row.behaviour | Should -Be 'changed'
+        $row.breaking  | Should -BeTrue
+        $row.behaviourDetail | Should -BeLike '*no-mistakes daemon status - changed:*service: stopped*'
+    }
+
+    It 'runs the backlog calls bin\ makes against a scratch backlog' -Skip:(-not (Get-Command tasks-axi -CommandType Application -ErrorAction SilentlyContinue)) {
+        # The machine's own tasks-axi stands in for the published one, and only ever sees the
+        # scratch backlog the check makes.
+        $real = (Get-Command tasks-axi -CommandType Application | Select-Object -First 1).Source
+        Mock -ModuleName Dependencies Install-ScratchDependency {
+            [pscustomobject]@{ binDir = (Split-Path $real -Parent); exe = $real }
+        }.GetNewClosure()
+        $pin = [pscustomobject]@{ name = 'tasks-axi'; source = 'npm'; package = 'tasks-axi'; version = '0.2.6'; minimum = $null; protocol = $null }
+
+        $b = Test-DependencyBehaviour -Pin $pin -Version '0.2.7'
+
+        $b.result | Should -Be 'pass' -Because $b.detail
+        @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi list --kind dependency-check --state queued'
+        @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi show kh-pin-probe --full, once done'
+    }
+
+    It 'calls a backlog bump breaking when a call bin\ makes now fails' {
+        Mock -ModuleName Dependencies Install-ScratchDependency {
+            New-AnsweringTool -Directory $Directory -Name 'tasks-axi' -FirstArg 'never' -FirstAnswer '' `
+                -Answer 'error: unknown flag --kind' -Exit 2
+        }
+        $pin = [pscustomobject]@{ name = 'tasks-axi'; source = 'npm'; package = 'tasks-axi'; version = '0.2.6'; minimum = $null; protocol = $null }
+
+        $b = Test-DependencyBehaviour -Pin $pin -Version '0.2.7'
+
+        $b.result | Should -Be 'changed'
+        $b.detail | Should -BeLike '*tasks-axi add kh-pin-probe <title> --kind dependency-check - changed: exited 2 and said error: unknown flag --kind*'
+    }
+
+    It 'reads a bin\ reader that throws on an answer as that call changing' {
+        Mock -ModuleName Dependencies Invoke-WebJson { '{"version":"0.9.6","protocol":22}' | ConvertFrom-Json }
+        Mock -ModuleName Dependencies Install-ScratchDependency {
+            New-AnsweringTool -Directory $Directory -Name 'herdr' -FirstArg 'never' -FirstAnswer '' -Answer '{}'
+        }
+        Mock -ModuleName Dependencies Get-HerdrVersion { throw 'The property ''client'' cannot be found on this object.' }
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:HerdrRoot)
+
+        $row.behaviour | Should -Be 'changed'
+        $row.breaking  | Should -BeTrue
+        $row.behaviourDetail | Should -BeLike "*changed: bin\'s reader failed - The property 'client' cannot be found*"
+    }
+
+    It 'leaves a bump unsettled when PATH finds something other than the scratch copy' {
+        Mock -ModuleName Dependencies Invoke-WebJson { '{"version":"0.9.6","protocol":22}' | ConvertFrom-Json }
+        Mock -ModuleName Dependencies Install-ScratchDependency {
+            $tool = New-AnsweringTool -Directory (Join-Path $Directory 'elsewhere') -Name 'herdr' -FirstArg 'never' -FirstAnswer '' -Answer '{}'
+            $empty = Join-Path $Directory 'empty'
+            New-Item -ItemType Directory -Force -Path $empty | Out-Null
+            [pscustomobject]@{ binDir = $empty; exe = $tool.exe }
+        }
+
+        $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:HerdrRoot)
+
+        $row.behaviour | Should -Be 'unreadable'
+        $row.breaking  | Should -BeNullOrEmpty
+        $row.behaviourDetail | Should -BeLike '*herdr on PATH - unreadable: the scratch copy was not the one PATH found*'
+    }
+
+    It 'stops a call that hangs and reads it as unreadable' {
+        InModuleScope Dependencies { $script:SavedCallSeconds = $script:ScratchCallSeconds; $script:ScratchCallSeconds = 2 }
+        try {
+            Mock -ModuleName Dependencies Install-ScratchDependency {
+                New-Item -ItemType Directory -Force -Path $Directory | Out-Null
+                $exe = New-TestExecutable -Path (Join-Path $Directory 'tasks-axi') `
+                    -Cmd @('ping -n 30 127.0.0.1 >nul') -Sh @('sleep 30')
+                [pscustomobject]@{ binDir = $Directory; exe = $exe }
+            }
+            $pin = [pscustomobject]@{ name = 'tasks-axi'; source = 'npm'; package = 'tasks-axi'; version = '0.2.6'; minimum = $null; protocol = $null }
+
+            $b = Test-DependencyBehaviour -Pin $pin -Version '0.2.7'
+
+            $b.result | Should -Be 'unreadable'
+            $b.detail | Should -BeLike '*tasks-axi add kh-pin-probe <title> --kind dependency-check - unreadable: did not answer within 2 seconds*'
+        } finally {
+            InModuleScope Dependencies { $script:ScratchCallSeconds = $script:SavedCallSeconds }
+        }
+    }
+
+    It 'says so, and warns, when the scratch directory cannot be removed' {
+        Use-ClaudeStandIn
+        InModuleScope Dependencies { $script:SavedWaitMs = $script:GateReleaseWaitMs; $script:GateReleaseWaitMs = 300 }
+        Mock -ModuleName Dependencies Remove-Item { }
+        try {
+            $row = Get-OnlyRow (Get-DependencyPinReport -Root $script:ClaudeRoot -WarningVariable warned -WarningAction SilentlyContinue)
+
+            $scratch = Split-Path $script:Scratches[-1] -Parent
+            $row.behaviour | Should -Be 'pass' -Because 'every call still read; only the cleanup failed'
+            $row.behaviourDetail | Should -BeLike "*the scratch directory $scratch could not be removed*"
+            @($warned).Count | Should -Be 1
+            "$($warned[0])" | Should -BeLike "*left $scratch behind*"
+        } finally {
+            InModuleScope Dependencies { $script:GateReleaseWaitMs = $script:SavedWaitMs }
+            $left = Split-Path $script:Scratches[-1] -Parent
+            if (Test-Path -LiteralPath $left) { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $left -Recurse -Force }
+        }
+    }
+
+    It 'leaves <name> unchecked, never passed, and installs nothing' -ForEach @(
+        @{ name = 'lavish-axi'; why = 'only a live review session writes it' }
+        @{ name = 'acme-tool';  why = 'no behaviour check is written for acme-tool' }
+    ) {
+        Mock -ModuleName Dependencies Install-ScratchDependency { throw 'must not be installed' }
+        $pin = [pscustomobject]@{ name = $name; source = 'npm'; package = $name; version = '0.1.0'; minimum = $null; protocol = $null }
+
+        $b = Test-DependencyBehaviour -Pin $pin -Version '0.1.1'
+
+        $b.result | Should -Be 'unchecked'
+        $b.detail | Should -BeLike "*$why*"
+        Should -Invoke -ModuleName Dependencies Install-ScratchDependency -Times 0 -Exactly
+    }
+
+    It 'returns the calls as a list on assignment' {
+        $pin = [pscustomobject]@{ name = 'acme-tool'; source = 'npm'; package = 'acme-tool'; version = '0.1.0'; minimum = $null; protocol = $null }
+        $b = Test-DependencyBehaviour -Pin $pin -Version '0.1.1'
+        $b.calls -is [System.Collections.Generic.List[object]] | Should -BeTrue
+        $b.calls.Count | Should -Be 1
     }
 }
 

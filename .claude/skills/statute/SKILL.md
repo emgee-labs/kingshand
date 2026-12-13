@@ -227,8 +227,19 @@ the file turns it off. The refresh:
    run without `-Record` is a look and does not reset the clock** the session-start digest reads.
    **Recording the run also closes every open backlog item filed for the check**, so none is left
    to silence the digest; if it warns that one would not close, close it with `tasks-axi done`.
-2. For each move that is not breaking, bump the pin in `dependencies.json` on a branch - for herdr,
-   the version, the protocol and every platform's SHA-256, copied from `https://herdr.dev/latest.json`.
+   **Whether a move breaks is decided by how the new version behaves, never by its number
+   alone**: a newer version the number calls non-breaking is installed into a scratch directory,
+   called the way `bin\` calls it and read by `bin\`'s own readers, and a call that answers in a
+   shape they cannot read makes the move breaking. The suite stands in for every tool, so it
+   cannot catch that: one weekly check called all four of its bumps non-breaking by their
+   numbers, and one of them still broke the usage reader (`data\kh-pin-check-behaviour\report.md`).
+   `bin\Dependencies.psm1`'s behaviour check owns what it installs and calls.
+2. For each move whose `breaking` is false, bump the pin in `dependencies.json` on a branch - for
+   herdr, the version, the protocol and every platform's SHA-256, copied from
+   `https://herdr.dev/latest.json`. **A move whose `breaking` is blank was not settled and stays
+   pinned** - the new version could not be installed or run, or `bin\` reads something of it a
+   scratch copy cannot produce, which its `behaviourDetail` names - until it is checked by hand
+   against what `bin\` reads, or a later week's check settles it.
 3. Run the whole suite, and for herdr the live checks against a separate test server that
    `docs\2026-10-22-herdr-0-9-5.md` describes. Ship only what passes, in that week's release.
 4. **A breaking move stays pinned and becomes its own task** - a herdr protocol change or a major
