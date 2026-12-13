@@ -1084,6 +1084,29 @@ Describe 'Stop-CheckoutWorker drops the record''s index line from the installati
         $r.settings | Should -Be 'deleted'
         (Get-IndexEntries -All -DataPath $data).Count | Should -Be 0
     }
+
+    # Dispatch indexes the record under the project it resolved, and a removal touches only the
+    # index it names - so the cleanup has to find that project's index rather than the root one.
+    It 'drops the line from the project index dispatch wrote it to, and leaves other lines alone' {
+        $homeDir  = New-CaseDir
+        $data     = Join-Path $homeDir 'data'
+        $checkout = New-CaseDir
+        $record   = Join-Path $data 'acme-api-session\checkout-settings.json'
+        $plan = New-CheckoutSettingsPlan -CheckoutPath $checkout -RecordPath $record
+        $null = Set-CheckoutWorkerSettings -Plan $plan
+        $null = Add-IndexEntry -Path $record -Summary 'checkout settings record' -Project 'acme-api' `
+                    -DataPath $data
+        $other = Join-Path $data 'notes.md'
+        Set-Content -LiteralPath $other -Value 'n'
+        $null = Add-IndexEntry -Path $other -Summary 'unrelated root file' -DataPath $data
+
+        Mock -ModuleName ClaudeWorkspace Stop-HerdrAgent { [pscustomobject]@{ stopped = $true; paneId = $null } }
+        $null = Stop-CheckoutWorker -Name 'acme-api-session' -RecordPath $record -DataPath $data `
+                    -WarningVariable warned -WarningAction SilentlyContinue
+
+        @($warned).Count | Should -Be 0
+        @((Get-IndexEntries -All -DataPath $data) | ForEach-Object { $_.path }) | Should -Be @('data\notes.md')
+    }
 }
 
 # ---------------------------------------------------------------------------------------------
