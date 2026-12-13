@@ -85,8 +85,8 @@ Set-StrictMode -Version Latest
 # NOTHING MOVES ON ITS OWN. The digest only counts them; the Hand runs the move. A record is moved,
 # never deleted: the archive is written first and crew.json second, so a move that stops half way
 # leaves the record in both files rather than in neither. Move-CrewToArchive refuses an id the
-# archive already holds, an id herdr reads as live, any id while liveness cannot be read, and an
-# archive file that is not one this module wrote. No copy on disk is touched by any of it.
+# archive already holds, an id herdr reads as live, any id while liveness cannot be read, an id
+# Get-CrewStale does not list, and an archive file that is not one this module wrote. No copy on disk is touched by any of it.
 
 $script:ValidStages = @('dispatched', 'implementing', 'gating', 'ready', 'landed', 'failed', 'paused',
                         'reported')
@@ -641,6 +641,7 @@ function Move-CrewToArchive {
         [string]$StatePath = (Join-Path (Get-KingshandHome) 'state' 'crew.json'),
         # Left off, the archive beside -StatePath, which is the one the readers find.
         [string]$ArchivePath = '',
+        [string]$DataPath    = (Join-Path (Get-KingshandHome) 'data'),
         # A Get-HerdrLiveness answer, for a caller that has one already. Left off, herdr is read.
         $Liveness = $null
     )
@@ -662,9 +663,15 @@ function Move-CrewToArchive {
     $state = Import-CrewState -Path $StatePath
     if (-not $state.workers.ContainsKey($WorkerId)) { throw "Worker '$WorkerId' is not in $StatePath, so there is nothing to move." }
 
+    if ($null -eq $Liveness) { $Liveness = Get-HerdrLiveness }
     $live = Get-CrewLiveNames -Liveness $Liveness -Action "worker '$WorkerId' was not moved"
     if (Test-CrewIdLive -WorkerId $WorkerId -LiveNames $live) {
         throw "Worker '$WorkerId' reads live in herdr, so it is not archived. A live worker is never moved."
+    }
+    $stale = Get-CrewStale -StatePath $StatePath -DataPath $DataPath -Liveness $Liveness
+    if (-not @($stale | Where-Object { $_.id -ceq $WorkerId })) {
+        throw ("Worker '$WorkerId' is not stale by Get-CrewStale - unfinished, not live and over a week old - " +
+               "so it is not archived. Nothing was moved.")
     }
 
     $at  = (Get-Date).ToUniversalTime().ToString('o')

@@ -734,6 +734,19 @@ Describe 'Get-CrewStale and Move-CrewToArchive' {
             Test-Path -LiteralPath $f.Archive | Should -BeFalse
         }
 
+        It 'refuses an id Get-CrewStale does not list, and changes neither file' {
+            $w = @{}; Add-Record $w 'recent' -Days 1 -Stage 'ready'; Add-Record $w 'done-old' -Stage 'landed'
+            $f = New-CrewFile $w
+            foreach ($id in 'recent', 'done-old') {
+                { Move-CrewToArchive -WorkerId $id -Reason 'r' -StatePath $f.State -Liveness (New-Liveness) } |
+                    Should -Throw '*is not stale by Get-CrewStale*'
+            }
+            $state = Import-CrewState -Path $f.State
+            $state.workers.ContainsKey('recent')   | Should -BeTrue
+            $state.workers.ContainsKey('done-old') | Should -BeTrue
+            Test-Path -LiteralPath $f.Archive | Should -BeFalse
+        }
+
         It 'reads herdr itself when no liveness is passed, and refuses on what it reads' {
             Mock -ModuleName Crew Get-HerdrLiveness { New-Liveness 'live' @('old') }
             $w = @{}; Add-Record $w 'old'
