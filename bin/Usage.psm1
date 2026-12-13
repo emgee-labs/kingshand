@@ -22,11 +22,13 @@ Set-StrictMode -Version Latest
 # docs\2026-09-05-usage-window-watch.md records the candidates that were tried, the probe's measured
 # cost, and when the probe became the only source.
 #
-# KINGSHAND_USAGE_PROBE_COMMAND IS A TEST SEAM AND NOTHING ELSE. It names a stand-in for the Claude
-# Code binary the probe launches. Dispatch-Worker.ps1 re-imports this module with -Force, which
-# discards any mock a test set on the probe, so a test driving the real dispatcher has no other way
-# to keep each dispatch from spending real usage. Nothing but tests sets it; unset is every real
-# caller, and the probe then launches the binary Paths.psm1 resolves.
+# KINGSHAND_USAGE_PROBE_COMMAND NAMES ANOTHER BINARY FOR THE PROBE TO LAUNCH, and two callers set
+# it. A test driving the real dispatcher points it at a stand-in: Dispatch-Worker.ps1 re-imports
+# this module with -Force, which discards any mock a test set on the probe, so there is no other
+# way to keep each dispatch from spending real usage. And bin\Dependencies.psm1's weekly behaviour
+# check points it at a candidate Claude Code installed in a scratch directory, for the length of
+# one probe, so the new version is read exactly as this module reads the installed one. Unset is
+# every other caller, and the probe then launches the binary Paths.psm1 resolves.
 #
 # THREE ANSWERS, AND THE THIRD IS THE POINT - the shape Ci.psm1 already uses on this repo.
 # `has-usage` and `no-usage` are answers; `unknown` is the refusal to guess when the question could
@@ -197,11 +199,10 @@ function Get-UsageNow {
 
 # The Claude Code the probe launches.
 #
-# KINGSHAND_USAGE_PROBE_COMMAND names a stand-in, and it exists for one caller: a test that drives
-# the real dispatcher. That script re-imports this module with -Force, which discards any mock a test
-# set inside it, so without a stand-in every dispatch such a test drives would spend real usage.
-# Unset - everywhere but there - it is Paths.psm1's own resolution, which prefers the binary over
-# npm's wrapper.
+# KINGSHAND_USAGE_PROBE_COMMAND names another binary when it is set - by a test driving the real
+# dispatcher, or by the weekly behaviour check for a candidate version; the module header owns both.
+# Unset - everywhere else - it is Paths.psm1's own resolution, which prefers the binary over npm's
+# wrapper.
 function Get-UsageProbeCommandPath {
     [CmdletBinding()]
     param()

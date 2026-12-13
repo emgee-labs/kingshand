@@ -11315,6 +11315,34 @@ Describe 'the dependency pins are a contract with one owner' {
             -Phrase '**A breaking move stays pinned and becomes its own task**'
     }
 
+    # The rule is pinned here; that the report really exercises a bump in scratch before calling it
+    # non-breaking is tested through bin\Dependencies.psm1 in Dependencies.Tests.ps1.
+    It 'decides a breaking move by how the new version behaves, never by its number alone' {
+        Assert-Phrase -Text $script:StatutePins -Where 'the statute skill' `
+            -Phrase ('**Whether a move breaks is decided by how the new version behaves, never by its ' +
+                     'number alone**')
+        Assert-Phrase -Text $script:StatutePins -Where 'the statute skill' `
+            -Phrase ('installed into a scratch directory, called the way `bin\` calls it and read for ' +
+                     'the fields `bin\` reads, and a call that answers in a shape `bin\` cannot read ' +
+                     'makes the move breaking.')
+    }
+
+    It 'keeps a move the behaviour check could not settle pinned' {
+        Assert-Phrase -Text $script:StatutePins -Where 'the statute skill' `
+            -Phrase 'For each move whose `breaking` is false, bump the pin'
+        Assert-Phrase -Text $script:StatutePins -Where 'the statute skill' `
+            -Phrase '**A move whose `breaking` is blank was not settled and stays pinned**'
+    }
+
+    # That those three come back unchecked is tested through the code in Dependencies.Tests.ps1;
+    # this pins the procedure's word that a maintainer checks them by hand.
+    It 'says the review gate, herdr and lavish-axi always need the check by hand' {
+        Assert-Phrase -Text $script:StatutePins -Where 'the statute skill' `
+            -Phrase ('the review gate, herdr and lavish-axi always come back blank, because `bin\` ' +
+                     'reads answers of theirs no scratch copy produces: those three always need the ' +
+                     'check by hand')
+    }
+
     It 'points the update skill at the owner rather than restating it' {
         Assert-Phrase -Text $script:UpdatePins -Where 'the update skill' `
             -Phrase 'the `statute` skill''s Dependency pins section owns that contract'
