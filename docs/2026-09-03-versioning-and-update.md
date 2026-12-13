@@ -140,10 +140,10 @@ So, in order:
    `origin/dev`, both fast-forward only.** On the branch the checkout has open, that is
    `git merge --ff-only origin/<branch>`; the other is moved without switching to it, with
    `git fetch origin <branch>:<branch>`, which git refuses for anything but a fast-forward. With
-   neither open, move both that way. Then check each: `git rev-list --count origin/<branch>..<branch>`
-   must print 0. `git merge --ff-only` does not refuse a branch that is only ahead of the remote -
-   it says "Already up to date" - so a local branch holding commits the remote lacks counts as a
-   refused fast-forward too.
+   neither open, move both that way. Then check each:
+   `git rev-list --count origin/<branch>..<branch>` must print 0. `git merge --ff-only` does not
+   refuse a branch that is only ahead of the remote - it says "Already up to date" - so a local
+   branch holding commits the remote lacks counts as a refused fast-forward too.
 
 **Never merge `main` or a release tag back into `dev`.** `dev` already holds everything `main`
 does, and a merge back gives the local `dev` commits GitHub's `dev` never has, so the next pull
@@ -152,8 +152,8 @@ as a divergence, and nothing is merged** - no merge, rebase or reset to make it 
 branch stays where it was until somebody decides what the extra commits are. Read git's message
 before calling it that: git also refuses when the branch is open in another worktree, or when
 uncommitted changes would be overwritten, and either is reported as what it is, not as a
-divergence - nothing is merged for those either. Measured once at 40
-commits on the local `dev` that GitHub's did not have, and a local `main` 399 commits behind.
+divergence - nothing is merged for those either. Measured once at 40 commits on the local `dev`
+that GitHub's did not have, and a local `main` 399 commits behind.
 
 The tag name is `v` plus the version in `VERSION`, and the two must agree: `/update` reads the
 version out of the release's own `VERSION` file rather than off the tag name, and a tag whose file
