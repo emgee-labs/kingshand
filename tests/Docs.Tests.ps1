@@ -1244,6 +1244,8 @@ Describe 'the Hand arms a wait so a finished worker actually wakes it' {
                      'accounting for stale state.**')
         Assert-Phrase -Text $script:Step4 -Where 'muster Step 4' `
             -Phrase 'if you submit anything further yourself, wait for `working` first'
+        Assert-Phrase -Text $script:Step4 -Where 'muster Step 4' `
+            -Phrase 'wait for `working` first - `Watch.ps1 steer` does both.'
     }
 
     It 'never reads a turn that ended over unsent text as a completion' {
@@ -9428,60 +9430,58 @@ Describe 'a parked decision reaches the Hand, and the answer reaches the worker 
                      'the steer is sent; `muster` Step 6 owns that route and why the order matters.')
     }
 
-    # The answer travels by the steer that already exists. Asserted as runnable text rather than as
-    # prose about a steer: this is the one command the route depends on, and a described command is
-    # one nobody has run.
-    It 'Step 6 carries a runnable steer, not a description of one' {
+    # The answer travels by one call that steers and then watches. Asserted as runnable text
+    # rather than as prose about a steer: this is the one command the route depends on, and a
+    # described command is one nobody has run. The send and the wait were two acts, and the wait
+    # was the half that went missing, so the fence must hold the one call and none of the pair.
+    It 'Step 6 carries the one runnable steer-and-watch call, not the old pair' {
         $fence = @($script:RouteFences |
-            Where-Object { $_.Contains('Send-HerdrPrompt -Name "<worker id>" -Text "<the decision, and the reason for it>"') })
+            Where-Object { $_.Contains('Watch.ps1 steer <worker id> ''<the decision, and the reason for it>''') })
         $fence.Count | Should -Be 1 -Because 'the answer goes back by one steer, stated once'
-        $fence[0].Contains('Read-HerdrAgent -Name "<worker id>" -Lines 20') |
-            Should -BeTrue -Because 'a steer nobody read back is not a steer'
-        # Herdr.psm1 documents the race: `agent prompt` returns before the state machine moves, so
-        # a worker that is about to work still reads `idle` and a wait armed on the send returns at
-        # once claiming a completion. Step 4 already forbids that; the fence has to obey it.
-        $fence[0].Contains("Wait-HerdrAgent -Name ""<worker id>"" -Until 'working' -TimeoutMs 120000") |
-            Should -BeTrue -Because 'the worker has to leave idle before a fresh wait is armed over it'
+        $fence[0].Contains('Send-HerdrPrompt') |
+            Should -BeFalse -Because 'a bare send leaves the wait to be armed separately, and it was missed'
+        Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
+            -Phrase ('**Steer a worker with `Watch.ps1 steer` and never as a send followed by a ' +
+                     'separately armed wait.**')
+        Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
+            -Phrase ('only where that saw the text taken - the box empty and the worker read ' +
+                     'working - runs the same wait as `Watch.ps1 worker` and prints that wait''s ' +
+                     'one line. Where the text was not taken it prints one line naming why and ' +
+                     'waits on nothing.')
     }
 
     # Two failure modes of the steer itself, both already real in this repository: a prompt box
     # holding text nobody sent refuses the send outright, and a resumed worker with no wait armed is
     # the exact silence the Step 4 wait exists to prevent.
-    It 'Step 6 names the refused send and re-arms the wait on a resumed worker' {
+    It 'Step 6 names the refused send and says the steer''s wait is the re-armed one' {
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
             -Phrase ("The send is refused outright when that worker's input box already holds " +
                      'text this session did not write')
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
             -Phrase '`rally` owns what to do about it rather than `-AllowNonEmptyBox` being reached for here'
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
-            -Phrase ('**the worker is working again the moment the answer lands, so re-arm the ' +
-                     'Step 4 wait**')
+            -Phrase ('**the worker is working again the moment the answer lands, so the wait that ' +
+                     'woke you is spent** - the steer''s own wait is the re-armed Step 4 wait')
     }
 
-    # The ordering the fence depends on, said in prose as well, and pointed at the Step 4 bullet
+    # The ordering the call depends on, said in prose as well, and pointed at the Step 4 bullet
     # that already owns the reasoning rather than copying it down here.
-    It 'Step 6 arms the fresh wait only once the worker has left idle' {
-        # Single-quoted, because a backtick inside a double-quoted PowerShell string is the escape
-        # character and silently drops the backticks the literal line carries.
+    It 'Step 6 starts the fresh wait only once the worker has left idle' {
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
-            -Phrase ('**Arm it after that `-Until ''working''` line and never straight after the ' +
-                     'send.**')
+            -Phrase '**The steer''s wait starts only once the confirmation has read the worker working.**'
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
             -Phrase ('Step 4''s `Never arm the wait immediately after submitting a prompt without ' +
                      'accounting for stale state` bullet owns why')
-        # `Wait-HerdrAgent` returns $null for a timeout and for a herdr error alike, and the module
-        # names that ambiguity itself. So the null cannot be reported as a lost answer: a server
-        # that stopped answering while the worker took the steer looks identical, and every
-        # fail-closed path here has to name its own failure rather than pick one.
+        # A steer that was not taken includes one whose outcome could not be read, and that is
+        # never reported as a lost answer or a delivered one: every fail-closed path names its own
+        # failure rather than picking one.
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
-            -Phrase ('Where `working` never arrives inside those two minutes, the wait came back ' +
-                     '`$null` and that is two things at once: the answer never landed, or herdr ' +
-                     'stopped answering while the worker took it anyway.')
-        Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
-            -Phrase '**Do not report either one - the null does not say which.**'
+            -Phrase ('**A `NOT STEERED` line is the answer not landing, or not knowably landing - do ' +
+                     'not report either one as a delivered answer.**')
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
             -Phrase ('Read the screen and check what the worker is actually doing, and load ' +
-                     '`rally` where the screen cannot tell you')
+                     '`rally` where the screen cannot tell you, rather than sending the answer ' +
+                     'again')
     }
 
     # The close goes in before the send, so an interruption between the two leaves an answered
@@ -11956,6 +11956,9 @@ Describe 'a change is reviewed cold before it leaves the machine' {
             -Phrase '| `bin\Wait-ColdReview.ps1` | a helper''s side of the cold review:'
         Assert-Phrase -Text $tooling -Where 'the CLAUDE.md tooling table' `
             -Phrase 'the Hand''s five watches as short verbs'
+        Assert-Phrase -Text $tooling -Where 'the CLAUDE.md tooling table' `
+            -Phrase ('and `steer`, which sends a worker its text and then runs the worker watch only ' +
+                     'where the text was taken')
         Assert-Phrase -Text (Get-HandSection 'What you own') -Where 'the CLAUDE.md What you own list' `
             -Phrase '- `data\<id>\review-request.md` and `data\<id>\review-result.md` - a helper''s request for its cold review and the result handed back'
     }
@@ -11982,15 +11985,21 @@ Describe 'the Hand''s short verbs are named where each sequence is spelled out' 
                      '`bin\HandVerbs.psm1` makes the call above and that record in one**, reading the ' +
                      'base recorded for the helper.')
         Assert-Phrase -Text (Get-MusterStep 'Step 6') -Where 'muster Step 6' `
-            -Phrase ('**`Send-ConfirmedSteer` from `bin\HandVerbs.psm1` sends it and reads the screen ' +
-                     'back in one call**, refusing a non-empty box exactly as the send does. `landed` on ' +
-                     'its result means the worker was seen working; anything else is the answer not ' +
-                     'landing yet - run the wait above before arming.')
+            -Phrase ('It sends the text exactly as given through `Send-ConfirmedSteer` from ' +
+                     '`bin\HandVerbs.psm1`')
         Assert-Phrase -Text (Get-MusterStep 'Step 7') -Where 'muster Step 7' `
             -Phrase ('**`Complete-ReadOnlyCloseOut` from `bin\HandVerbs.psm1` runs this close-out as one ' +
                      'call** - Step 6''s report index and backlog link, `reported`, the closed item, Step ' +
                      '8b''s cleanup and the away journal - and refuses work whose branch carries a commit. ' +
                      'It always closes the item, so it is the call only where `decree` holds nothing open on it.')
+    }
+
+    It 'fief sends each later fix with the steer verb, never a bare send' {
+        $fief = Get-DocText (Join-Path $script:Root '.claude\skills\fief\SKILL.md')
+        Assert-Phrase -Text $fief -Where 'the fief skill' `
+            -Phrase 'Then send the fix with `Watch.ps1 steer`, which sends it and re-arms the watch in one call.'
+        $fief.Contains('Then send the fix with `Send-HerdrPrompt`') |
+            Should -BeFalse -Because 'a bare send leaves the wait to be armed separately, and it was missed'
     }
 
     It 'decree names the verb for the in-stead row and leaves the decision with petition' {

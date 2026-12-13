@@ -4,7 +4,8 @@
   The Hand's watches as one short command each, printing nothing while it waits and exactly one
   line when it ends: the outcome, and what to do next.
 .DESCRIPTION
-  Five verbs, each the whole of a watch the Hand used to write out by hand:
+  Five verbs, each the whole of a watch the Hand used to write out by hand, and a sixth that
+  steers a worker and then runs the first of them:
 
     worker   <id>   a worker, until it needs the Hand - Watch-Worker
     gate     <id>   the gate run on that worker's branch, until it parks or ends - Watch-GateRun
@@ -13,6 +14,10 @@
     report   <id>   data\<id>\report.md, until the worker writes it - Watch-Report
     review   <id>   data\<id>\review-request.md, until the worker asks for its cold review -
                     Watch-ReviewRequest
+    steer    <id> '<text>'
+                    the text sent to the worker through Send-ConfirmedSteer, exactly as given,
+                    then the worker watch - Watch-Steer. A steer that was not taken is reported
+                    on its own line and nothing is waited on.
 
   bin\Watch.psm1 owns every outcome and the wording of every line; this script only resolves the
   id and prints what the module returns. The worker's worktree and branch come from the durable
@@ -34,12 +39,17 @@
   & $env:KINGSHAND_HOME\bin\Watch.ps1 report T-1001
 .EXAMPLE
   & $env:KINGSHAND_HOME\bin\Watch.ps1 review T-1001
+.EXAMPLE
+  & $env:KINGSHAND_HOME\bin\Watch.ps1 steer T-1001 'Use the second option, as the brief says.'
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('worker', 'gate', 'delivery', 'report', 'review')]
+    [Parameter(Mandatory, Position = 0)]
+    [ValidateSet('worker', 'gate', 'delivery', 'report', 'review', 'steer')]
     [string]$Verb,
     [Parameter(Position = 1)][string]$Id = '',
+    # The steer verb's text, sent exactly as given. Every other verb ignores it.
+    [Parameter(Position = 2)][string]$Text = '',
     [string]$RepoPath = '',
     [string]$Branch = '',
     # 0 takes the module's own default, which is what every ordinary arm does.
@@ -70,6 +80,15 @@ try {
         'review' {
             if (-not $Id) { 'NOT ARMED review - no worker id was given. Next: name the worker.' ; break }
             Watch-ReviewRequest -Name $Id @timing
+        }
+        'steer' {
+            if (-not $Id) { 'NOT ARMED steer - no worker id was given. Next: name the worker.' ; break }
+            if (-not $Text) {
+                "NOT ARMED steer $Id - no text was given, so nothing was sent. Next: give the " +
+                'text to send.'
+                break
+            }
+            Watch-Steer -Name $Id -Text $Text @timing @stall
         }
         default {
             $repo = $RepoPath; $br = $Branch

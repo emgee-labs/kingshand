@@ -8,8 +8,10 @@ Import-Module (Join-Path $PSScriptRoot 'Herdr.psm1')
 Import-Module (Join-Path $PSScriptRoot 'GateRun.psm1')
 Import-Module (Join-Path $PSScriptRoot 'GateRunWait.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Crew.psm1')
+Import-Module (Join-Path $PSScriptRoot 'HandVerbs.psm1')
 
-# The Hand's five watches, each ending in ONE LINE that names the outcome and what to do next.
+# The Hand's five watches, and the steer that ends in one of them, each ending in ONE LINE that
+# names the outcome and what to do next.
 #
 # THE FAILURE THIS EXISTS TO PREVENT IS COST, NOT CORRECTNESS. The waits underneath are right -
 # `Wait-HerdrAgentProgress` in Herdr.psm1 and `Wait-GateRunChange` in GateRunWait.psm1 each own
@@ -30,11 +32,14 @@ Import-Module (Join-Path $PSScriptRoot 'Crew.psm1')
 # out, its watch failing or timing out, a screen the watch could not read, text in its input box; a
 # gate run parked with its findings, passed, failed, unreadable or quiet until the clock ran out; a
 # worker gone idle while the gate it started keeps running; a report written, not written, or
-# unreadable; and a cold review requested, not requested, or its request unreadable. A line that cannot be composed is never replaced by a quieter one - an unreadable
-# input reads as unreadable, never as a state word.
+# unreadable; a cold review requested, not requested, or its request unreadable; and a steer
+# refused, not taken for each reason the confirmation names, or unreadable. A line that cannot be
+# composed is never replaced by a quieter one - an unreadable input reads as unreadable, never as a
+# state word.
 #
 # Nothing here acts on what it sees. No prompt is answered, no key is sent, no run is driven: a
-# watch reports, and `muster`, `rally` and `petition` own what happens next.
+# watch reports, and `muster`, `rally` and `petition` own what happens next. The one send is the
+# steer's, and it is the caller's own text, sent once through Send-ConfirmedSteer exactly as given.
 
 # How long one watch blocks before it reports that nothing happened. Forty-five minutes is what
 # muster's hand-written worker wait used, and it is above the twenty-minute stall threshold, so the
@@ -345,6 +350,97 @@ function Watch-Worker {
 
     (Invoke-WorkerWatch -Name $Name -TimeoutMinutes $TimeoutMinutes -StallMinutes $StallMinutes `
          -BlockedConfirmSeconds $BlockedConfirmSeconds).line
+}
+
+# A steer that did not land, as one line. Every outcome Send-ConfirmedSteer can name has its own
+# line, and nothing is waited on after any of them: a worker that did not take the text is not
+# working on it, so a wait armed over it would report the turn it already finished.
+function Format-SteerNotTaken {
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)]$Steer)
+
+    $none = 'Nothing was waited on.'
+    $err  = ConvertTo-WatchText "$(Get-WatchField $Steer 'error')"
+    $at   = "$(Get-WatchField $Steer 'failedAt')"
+    if ($at -eq 'send') {
+        return ("NOT STEERED $Name - the send was refused: $err $none Next: load rally; never " +
+                'send over text already in its box or answer a prompt it is sitting on blind.')
+    }
+    if ($at -eq 'confirm') {
+        return ("NOT STEERED $Name - the text was sent, but whether it was taken could not be " +
+                "read: $err $none Next: read its screen with Read-HerdrAgent and load rally; " +
+                'never send the text again, which would be a second prompt.')
+    }
+    $outcome = "$(Get-WatchField $Steer 'outcome')"
+    switch ($outcome) {
+        'blocked' {
+            return ("NOT STEERED $Name - blocked: its screen shows an interactive prompt, so the " +
+                    "text was not taken. $none Next: load rally and, unless regency is in force " +
+                    "and says otherwise, tell the King what it is asking; never answer it blind.")
+        }
+        'unsent' {
+            return ("NOT STEERED $Name - unsent: the text is still in its input box after the one " +
+                    "Enter allowed. $none Next: quote it to the King and load rally; never submit " +
+                    'or clear it.')
+        }
+        'not-started' {
+            return ("NOT STEERED $Name - not-started: its box is empty but it never read working, " +
+                    "so the text may or may not have been submitted. $none Next: read its screen " +
+                    'with Read-HerdrAgent and load rally; never send the text again.')
+        }
+        'unreadable' {
+            return ("NOT STEERED $Name - unreadable: its screen could not be read after the send, " +
+                    "so whether the text was taken is unknown. $none Next: check " +
+                    'Test-HerdrAgentReadable and load rally; never send the text again.')
+        }
+        'gone' {
+            return ("NOT STEERED $Name - gone: herdr no longer knows this worker. $none Next: load " +
+                    'rally and reconcile; never remove its worktree first.')
+        }
+        default {
+            return ("NOT STEERED $Name - the steer ended on an outcome this watch does not know " +
+                    "('$outcome'). $none Next: read its screen with Read-HerdrAgent and load " +
+                    'rally; do not treat it as taken.')
+        }
+    }
+}
+
+# Steer a worker, then watch it, as one call. One line.
+#
+# The text goes through Send-ConfirmedSteer exactly as given, which refuses a box already holding
+# text and reads the screen back until the worker is seen working. Only a steer it saw taken is
+# followed by the wait, and that wait is Watch-Worker's own, so its line is exactly the line
+# `Watch.ps1 worker` would have printed. A steer that was not taken is reported on its own line
+# and nothing is waited on. The steer reading the worker working is what makes arming straight
+# after it safe: the stale `idle` a bare send leaves behind has already gone.
+#
+# A screen read that fails after the confirmation saw the text taken does not stop the wait - the
+# text was taken, and the screen read is for a caller reading it by hand.
+function Watch-Steer {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Text,
+        [int]$TimeoutMinutes = $script:DefaultTimeoutMinutes,
+        # As Watch-Worker's: 0 is the wait's own threshold.
+        [int]$StallMinutes = 0
+    )
+
+    try {
+        $steer = Send-ConfirmedSteer -Name $Name -Text $Text
+    } catch {
+        return ("WATCH FAILED steer $Name - the steer threw: " +
+                "$(ConvertTo-WatchText $_.Exception.Message) Nothing was waited on. Next: read " +
+                'its screen with Read-HerdrAgent before sending anything again; the text may or ' +
+                'may not have gone in.')
+    }
+    if ($null -eq $steer -or $null -eq (Get-WatchField $steer 'landed')) {
+        return ("UNREADABLE steer $Name - the steer returned nothing this watch could read, so " +
+                'whether the text was taken is unknown. Nothing was waited on. Next: read its ' +
+                'screen with Read-HerdrAgent and load rally; never send the text again.')
+    }
+    if ((Get-WatchField $steer 'landed') -ne $true) { return Format-SteerNotTaken -Name $Name -Steer $steer }
+
+    Watch-Worker -Name $Name -TimeoutMinutes $TimeoutMinutes -StallMinutes $StallMinutes
 }
 
 # One gate wait's result as one line. Exported so every outcome can be driven with the wait forced.
@@ -818,4 +914,5 @@ function Watch-ReviewRequest {
 }
 
 Export-ModuleMember -Function Format-WorkerWake, Format-GateWatch, Watch-Worker, Watch-GateRun,
-                              Watch-Delivery, Resolve-WatchTarget, Watch-Report, Watch-ReviewRequest
+                              Watch-Delivery, Resolve-WatchTarget, Watch-Report, Watch-ReviewRequest,
+                              Watch-Steer
