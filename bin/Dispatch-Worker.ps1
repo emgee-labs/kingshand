@@ -30,7 +30,8 @@
        cannot pass arguments to claude on Windows at all (it launches through Start-Process against
        a .ps1 and dies with "%1 is not a valid Win32 application"), so --permission-mode and
        --add-dir have to be on disk in the worktree before the agent starts. It also writes the
-       grant to edit the worktree's own .claude folder, which ClaudeWorkspace.psm1 owns.
+       grant to edit the worktree's own .claude folder and the approval of the project's own MCP
+       servers, both of which ClaudeWorkspace.psm1 owns.
     5. Grant-ClaudeFolderTrust - a fresh worktree is a directory Claude Code has never seen, so it
        stops on the folder-trust dialog with nobody there to answer. `claude --bg --worktree` never
        met this: it inherited the trust of the session that spawned it. A grant that does not land
