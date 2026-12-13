@@ -6,8 +6,15 @@
 #
 # bin\Resolve-BaseRef.ps1 reads this same key, so a dispatched worker's base ref and the
 # branch its pull request targets are one declaration rather than two that can drift.
+#
+# appendix: minimal keeps the gate's Testing and Pipeline sections out of the pull request
+# body - they carried local temporary paths into a public repository - and leaves one risk
+# line and the attestation. The gate's own run record still holds the full evidence. Like the
+# review block below, the gate reads this key from the default branch only, so it takes
+# effect once it reaches that branch.
 pr:
   base_branch: dev
+  appendix: minimal
 
 # Repository guidance for the review step, applied only when a change touches the listed path.
 # The gate reads this block from the repository's default branch, never from the branch under

@@ -7884,6 +7884,14 @@ Describe 'the review gate is told the prose pins in Docs.Tests.ps1 are the conve
         $script:GateText = Get-DocText $script:GateYaml
     }
 
+    # The repository is public, and the gate's Testing evidence carried local temporary paths
+    # into pull request bodies. `minimal` is the mode that leaves Testing and Pipeline out;
+    # `collapsed` still publishes them. Matched as a literal run of lines, like the block below.
+    It 'keeps the gate Testing and Pipeline sections out of pull request bodies' {
+        $script:GateRaw.Contains("`npr:`n  base_branch: dev`n  appendix: minimal`n") |
+            Should -BeTrue -Because 'any other appendix mode publishes the Testing evidence'
+    }
+
     It 'scopes a review instruction to tests/Docs.Tests.ps1' {
         $block = "`nreview:`n  path_instructions:`n    - path: tests/Docs.Tests.ps1`n" +
                  "      instructions: >-`n"
