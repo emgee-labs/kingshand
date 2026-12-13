@@ -949,7 +949,7 @@ Describe 'with yolo off, nothing goes to a server until the user says so' {
     # here, so the outward step is a steer rather than something the Hand does in the worktree.
     It 'the approved outward step is a steer to the live worker' {
         $step = Get-MusterStep 'Step 7 - Gate two'
-        $step | Should -Match 'Send-HerdrPrompt' -Because 'the worker pushes, not the Hand'
+        $step.Contains('Watch.ps1 steer <worker id>') | Should -BeTrue -Because 'the worker pushes, not the Hand'
         Assert-Phrase -Text $step -Where 'the landing gate' `
             -Phrase ('**That re-run is the price of holding the push back, and it is the ' +
                      'intended one**')
@@ -9448,6 +9448,39 @@ Describe 'a parked decision reaches the Hand, and the answer reaches the worker 
                      'working - runs the same wait as `Watch.ps1 worker` and prints that wait''s ' +
                      'one line. Where the text was not taken it prints one line naming why and ' +
                      'waits on nothing.')
+        Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
+            -Phrase ('**Add `-Delivery` wherever Step 4 would arm `delivery`** - a worker whose ' +
+                     'brief runs the review gate - and the wait is `Watch.ps1 delivery`''s instead, ' +
+                     'so a steer always ends in the watch Step 4 gives that worker.')
+    }
+
+    # The landing gate's two steers are steer-then-watch pairs too, and they need the delivery
+    # watch because the approved run pushes through the gate.
+    It 'Step 7 sends both approval steers with the one call and its delivery watch' {
+        foreach ($text in @('Approved. Push the branch and open the pull request',
+                            'Approved. Run the gate line from the push-approved bullet')) {
+            $fence = @($script:RouteFences | Where-Object { $_.Contains($text) })
+            $fence.Count | Should -Be 1 -Because "the steer '$text' is stated once"
+            $fence[0].Contains('Watch.ps1 steer <worker id> ''') | Should -BeTrue
+            $fence[0].Contains("' -Delivery") | Should -BeTrue -Because 'a push runs the gate'
+            $fence[0].Contains('Send-HerdrPrompt') |
+                Should -BeFalse -Because 'a bare send leaves the wait to be armed separately'
+        }
+        Assert-Phrase -Text (Get-MusterStep 'Step 7') -Where 'muster Step 7' `
+            -Phrase ('the `-Delivery` on each steer above is that watch, since a push runs the gate.')
+    }
+
+    It 'rally''s steer rung steers with the one call' {
+        Assert-Phrase -Text (Get-DocText (Join-Path $script:Root '.claude\skills\rally\SKILL.md')) `
+            -Where 'rally escalation step 2' `
+            -Phrase ('send one corrective prompt with `Watch.ps1 steer`, which confirms it landed and ' +
+                     're-arms the watch that flagged it in the same call.')
+    }
+
+    It 'night''s watch sends the restart prompt with the one call' {
+        Assert-Phrase -Text (Get-DocText (Join-Path $script:Root '.claude\skills\nights-watch\SKILL.md')) `
+            -Where 'the nights-watch skill' `
+            -Phrase 'Send it with `Watch.ps1 steer`, which re-arms its wait in the same call.'
     }
 
     # Two failure modes of the steer itself, both already real in this repository: a prompt box

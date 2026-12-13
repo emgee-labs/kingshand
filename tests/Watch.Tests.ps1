@@ -1077,6 +1077,62 @@ Describe 'The steer verb steers, then waits only where the text was taken' {
         $out[0] | Should -BeLike 'SETTLED T-1 state=done*'
     }
 
+    # The delivery form: the gate reading comes from the real reader over a document no-mistakes
+    # would print, with only the tool's own call replaced.
+    Context 'with -Delivery' {
+        BeforeEach {
+            $doc = @'
+run:
+  id: "01M4WATCHEXAMPLE0000000000"
+  branch: feature-x
+  status: completed
+  head: abc1234d
+  pr: https://github.com/acme/acme-api/pull/7
+  findings: 0 info
+  steps[1]{step,status,findings,duration_ms}:
+    review,completed,0,406657
+outcome: passed
+'@
+            Mock -ModuleName GateRun Invoke-NoMistakesAxi {
+                [pscustomobject]@{ ok = $true; value = $doc; exitCode = 0; errorText = ''; error = '' }
+            }.GetNewClosure()
+            $script:Repo = Join-Path $TestDrive 'acme-api'
+        }
+
+        It 'runs the delivery watch after a taken steer and prints exactly its line' {
+            $steer = @(& $script:WatchScript steer T-1 'x' -Delivery -RepoPath $script:Repo -Branch feature-x)
+            $steer.Count | Should -Be 1
+            $steer[0] | Should -BeLike 'SETTLED T-1 state=done*Its gate: PASSED gate on feature-x*'
+            $deliver = @(& $script:WatchScript delivery T-1 -RepoPath $script:Repo -Branch feature-x)
+            $steer | Should -Be $deliver
+        }
+
+        It 'takes the worktree and branch from the durable record' {
+            $path = Join-Path $TestDrive 'crew-steer.json'
+            $s = New-CrewState
+            Add-CrewWorker -State $s -WorkerId 'T-1' -Ticket 'T-1' -Kind 'adhoc' -Repo 'acme-api' `
+                -Worktree $script:Repo -Branch 'feature-x' -Base 'main' -Brief 'C:\b.md'
+            Save-CrewState -State $s -Path $path
+            $out = @(& $script:WatchScript steer T-1 'x' -Delivery -StatePath $path)
+            $out[0] | Should -BeLike 'SETTLED T-1*Its gate: PASSED gate on feature-x*'
+        }
+
+        It 'sends nothing where the record has no such worker' {
+            $out = @(& $script:WatchScript steer T-404 'x' -Delivery -StatePath (Join-Path $TestDrive 'none.json'))
+            $out.Count | Should -Be 1
+            $out[0] | Should -BeLike 'NOT ARMED steer T-404*has no worker T-404*nothing was sent*Next:*'
+            Should -Invoke -ModuleName HandVerbs Send-HerdrPrompt -Times 0
+        }
+
+        It 'waits on nothing, gate included, where the text was not taken' {
+            Mock -ModuleName HandVerbs Confirm-HerdrPromptTaken { [pscustomobject]@{ taken = $false; outcome = 'unsent' } }
+            $out = @(& $script:WatchScript steer T-1 'x' -Delivery -RepoPath $script:Repo -Branch feature-x)
+            $out[0] | Should -BeLike 'NOT STEERED T-1 - unsent:*'
+            Should -Invoke -ModuleName GateRun Invoke-NoMistakesAxi -Times 0
+            Should -Invoke -ModuleName Herdr Wait-HerdrAgent -Times 0
+        }
+    }
+
     It 'answers one line and sends nothing when no worker or no text is given' {
         @(& $script:WatchScript steer) | Should -BeLike 'NOT ARMED steer - no worker id*'
         $out = @(& $script:WatchScript steer T-1)

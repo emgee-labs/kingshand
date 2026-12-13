@@ -1951,8 +1951,10 @@ as one background job like every other watch:
 It sends the text exactly as given through `Send-ConfirmedSteer` from `bin\HandVerbs.psm1`, and
 only where that saw the text taken - the box empty and the worker read working - runs the same
 wait as `Watch.ps1 worker` and prints that wait's one line. Where the text was not taken it prints
-one line naming why and waits on nothing. The pair was two acts, and the second went missing
-repeatedly while this step said to arm it; one call cannot lose half of itself.
+one line naming why and waits on nothing. **Add `-Delivery` wherever Step 4 would arm `delivery`**
+- a worker whose brief runs the review gate - and the wait is `Watch.ps1 delivery`'s instead, so a
+steer always ends in the watch Step 4 gives that worker. The pair was two acts, and the second went
+missing repeatedly while this step said to arm it; one call cannot lose half of itself.
 <!-- rule:muster/steer-and-watch -->
 
 `rally` owns the steer itself [rule:rally/steer] and says why an unchecked one is not a steer at
@@ -2434,16 +2436,14 @@ For a `direct-PR` worker - a brief with no push-approved bullet - which pushes a
 request itself:
 
 ```powershell
-Import-Module $env:KINGSHAND_HOME\bin\Herdr.psm1 -Force
-Send-HerdrPrompt -Name "<worker id>" -Text "Approved. Push the branch and open the pull request against <base>, then report its full https:// URL. Change nothing else."
+& $env:KINGSHAND_HOME\bin\Watch.ps1 steer <worker id> 'Approved. Push the branch and open the pull request against <base>, then report its full https:// URL. Change nothing else.' -Delivery
 ```
 
 For a `no-mistakes` worker, which must re-enter the pipeline rather than push by hand - the brief
 carrying the push-approved bullet:
 
 ```powershell
-Import-Module $env:KINGSHAND_HOME\bin\Herdr.psm1 -Force
-Send-HerdrPrompt -Name "<worker id>" -Text "Approved. Run the gate line from the push-approved bullet in your brief, exactly as it is written there, so the pipeline pushes and opens the pull request, then report its full https:// URL. Change nothing else."
+& $env:KINGSHAND_HOME\bin\Watch.ps1 steer <worker id> 'Approved. Run the gate line from the push-approved bullet in your brief, exactly as it is written there, so the pipeline pushes and opens the pull request, then report its full https:// URL. Change nothing else.' -Delivery
 ```
 
 **The steer names the brief's own line rather than telling the worker to drop `--skip`.** On a
@@ -2462,12 +2462,13 @@ only one it can take and nothing is being pushed around.
 
 The re-run walks the local steps again against commits that have not changed, then pushes.
 **That re-run is the price of holding the push back, and it is the intended one** - do not drop the
-flags at dispatch to avoid it. Read the screen back afterwards to confirm the steer landed, and
-where the worker is gone or will not take it, `rally` owns the recovery.
+flags at dispatch to avoid it. A `NOT STEERED` line is the steer not landing, and where the worker
+is gone or will not take it, `rally` owns the recovery.
 
 **A steered worker is a working worker again, so arm a fresh Step 4 watch on it before going
-quiet** - `delivery`, since a push runs the gate. The push is not done when the prompt is sent, and
-the watch on the first run ended when that run did.
+quiet** - the `-Delivery` on each steer above is that watch, since a push runs the gate
+[rule:muster/steer-and-watch]. The push is not done when the prompt is sent, and the watch on the
+first run ended when that run did.
 
 **When the steered run finishes, it goes back through Step 6 exactly as the first run did** - the
 same three completion facts, the same parked-decision check - and only then to Step 8a, which

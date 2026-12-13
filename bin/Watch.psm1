@@ -409,7 +409,8 @@ function Format-SteerNotTaken {
 # The text goes through Send-ConfirmedSteer exactly as given, which refuses a box already holding
 # text and reads the screen back until the worker is seen working. Only a steer it saw taken is
 # followed by the wait, and that wait is Watch-Worker's own, so its line is exactly the line
-# `Watch.ps1 worker` would have printed. A steer that was not taken is reported on its own line
+# `Watch.ps1 worker` would have printed - or, given -RepoPath and -Branch both, Watch-Delivery's,
+# exactly the line `Watch.ps1 delivery` would have printed. A steer that was not taken is reported on its own line
 # and nothing is waited on. The steer reading the worker working is what makes arming straight
 # after it safe: the stale `idle` a bare send leaves behind has already gone.
 #
@@ -422,7 +423,11 @@ function Watch-Steer {
         [Parameter(Mandatory)][string]$Text,
         [int]$TimeoutMinutes = $script:DefaultTimeoutMinutes,
         # As Watch-Worker's: 0 is the wait's own threshold.
-        [int]$StallMinutes = 0
+        [int]$StallMinutes = 0,
+        # Both given: the delivery watch on that worktree and branch. Either empty: the worker
+        # watch, which is what the steer verb runs unless it is told -Delivery.
+        [string]$RepoPath = '',
+        [string]$Branch = ''
     )
 
     try {
@@ -440,6 +445,10 @@ function Watch-Steer {
     }
     if ((Get-WatchField $steer 'landed') -ne $true) { return Format-SteerNotTaken -Name $Name -Steer $steer }
 
+    if ($RepoPath -and $Branch) {
+        return Watch-Delivery -Name $Name -RepoPath $RepoPath -Branch $Branch `
+                   -TimeoutMinutes $TimeoutMinutes -StallMinutes $StallMinutes
+    }
     Watch-Worker -Name $Name -TimeoutMinutes $TimeoutMinutes -StallMinutes $StallMinutes
 }
 

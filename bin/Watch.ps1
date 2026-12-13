@@ -16,8 +16,9 @@
                     Watch-ReviewRequest
     steer    <id> '<text>'
                     the text sent to the worker through Send-ConfirmedSteer, exactly as given,
-                    then the worker watch - Watch-Steer. A steer that was not taken is reported
-                    on its own line and nothing is waited on.
+                    then the worker watch - Watch-Steer. With -Delivery, the delivery watch
+                    instead, its worktree and branch resolved before anything is sent. A steer
+                    that was not taken is reported on its own line and nothing is waited on.
 
   bin\Watch.psm1 owns every outcome and the wording of every line; this script only resolves the
   id and prints what the module returns. The worker's worktree and branch come from the durable
@@ -41,6 +42,8 @@
   & $env:KINGSHAND_HOME\bin\Watch.ps1 review T-1001
 .EXAMPLE
   & $env:KINGSHAND_HOME\bin\Watch.ps1 steer T-1001 'Use the second option, as the brief says.'
+.EXAMPLE
+  & $env:KINGSHAND_HOME\bin\Watch.ps1 steer T-1001 'Approved. Run the gate line.' -Delivery
 #>
 [CmdletBinding()]
 param(
@@ -50,6 +53,9 @@ param(
     [Parameter(Position = 1)][string]$Id = '',
     # The steer verb's text, sent exactly as given. Every other verb ignores it.
     [Parameter(Position = 2)][string]$Text = '',
+    # The steer verb only: watch with the delivery watch after the steer rather than the worker
+    # watch, for a worker whose brief runs the review gate. Every other verb ignores it.
+    [switch]$Delivery,
     [string]$RepoPath = '',
     [string]$Branch = '',
     # 0 takes the module's own default, which is what every ordinary arm does.
@@ -88,7 +94,22 @@ try {
                 'text to send.'
                 break
             }
-            Watch-Steer -Name $Id -Text $Text @timing @stall
+            if (-not $Delivery) { Watch-Steer -Name $Id -Text $Text @timing @stall ; break }
+            $repo = $RepoPath; $br = $Branch
+            if (-not ($repo -and $br)) {
+                $where = @{ Name = $Id }
+                if ($StatePath) { $where.StatePath = $StatePath }
+                $t = Resolve-WatchTarget @where
+                if (-not $t.ok) {
+                    "NOT ARMED steer $Id - $($t.error), so there is no worktree or branch for " +
+                    'the delivery watch, and nothing was sent. Next: check the id, or pass ' +
+                    '-RepoPath and -Branch.'
+                    break
+                }
+                if (-not $repo) { $repo = $t.repo }
+                if (-not $br)   { $br = $t.branch }
+            }
+            Watch-Steer -Name $Id -Text $Text -RepoPath $repo -Branch $br @timing @stall
         }
         default {
             $repo = $RepoPath; $br = $Branch
