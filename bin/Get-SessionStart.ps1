@@ -868,7 +868,9 @@ try {
 #     and the judgement stays with the reader.
 # --------------------------------------------------------------------------------
 Add-Line ''
-Add-Line 'RE-ARM  (a restart kills every background job the last session armed)'
+# The heading names the section and nothing more: CLAUDE.md's Recovery section says why a restart
+# leaves these to re-arm.
+Add-Line 'RE-ARM'
 Add-Line '  Pulse: arm it once, as a harness-tracked background job:'
 # Quoted, because this block is printed to be copied and run and an installation root is allowed to
 # have a space in it - `C:\Users\John Smith\kingshand` is an ordinary place to keep a clone, and
