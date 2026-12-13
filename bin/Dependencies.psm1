@@ -1371,7 +1371,7 @@ function Test-HerdrBehaviour {
     finally {
         $Calls.Add((New-BehaviourCall 'herdr agent, pane and workspace answers' 'unchecked' (
             'a scratch socket has no server and no workers, so the answers bin\Herdr.psm1 reads from them ' +
-            "are never produced - statute step 3's live checks cover them")))
+            "are never produced - check them by hand, e.g. with statute step 3's live checks against a test server")))
     }
 }
 

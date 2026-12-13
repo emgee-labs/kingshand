@@ -239,7 +239,10 @@ the file turns it off. The refresh:
    `https://herdr.dev/latest.json`. **A move whose `breaking` is blank was not settled and stays
    pinned** - the new version could not be installed or run, or `bin\` reads something of it a
    scratch copy cannot produce, which its `behaviourDetail` names - until it is checked by hand
-   against what `bin\` reads, or a later week's check settles it.
+   against what `bin\` reads. A move that could not be installed or run may be settled by a later
+   week's check, but the review gate, herdr and lavish-axi always come back blank, because `bin\`
+   reads answers of theirs no scratch copy produces: those three always need the check by hand,
+   for herdr with step 3's live checks against a test server.
 3. Run the whole suite, and for herdr the live checks against a separate test server that
    `docs\2026-10-22-herdr-0-9-5.md` describes. Ship only what passes, in that week's release.
 4. **A breaking move stays pinned and becomes its own task** - a herdr protocol change or a major
