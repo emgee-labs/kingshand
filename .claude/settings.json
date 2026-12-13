@@ -17,6 +17,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/bin/Invoke-ChronicleGuard.ps1\"",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   },
   "permissions": {

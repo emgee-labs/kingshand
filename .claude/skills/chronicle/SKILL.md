@@ -105,7 +105,8 @@ clock experiences that clock at the interval between passes, not at the clock's 
 ## The required startup-memory pass
 
 Every `/chronicle` invocation performs this complete pass, even when the session produced no new
-finding.
+finding. That includes a pass the `Stop` hook asked for when the context crossed its line
+[rule:claude/chronicle-guard].
 
 **1. Measure before considering a write.**
 

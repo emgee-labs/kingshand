@@ -54,3 +54,18 @@ Describe 'the Hand''s settings environment' {
         @($script:Settings.env.PSObject.Properties.Name) | Should -Be @('CLAUDE_CODE_USE_POWERSHELL_TOOL')
     }
 }
+
+Describe 'the Hand''s settings hooks' {
+    # The Stop hook is in every worker's copy too, because this file is tracked; the script is what
+    # keeps it silent there. What this pins is that it is wired, and wired by the project directory
+    # rather than one machine's path.
+    It 'runs the chronicle guard from the project directory at every turn end' {
+        $commands = @($script:Settings.hooks.Stop | ForEach-Object { $_.hooks } | ForEach-Object { $_.command })
+        $commands | Should -Contain 'pwsh -NoProfile -File "$CLAUDE_PROJECT_DIR/bin/Invoke-ChronicleGuard.ps1"'
+    }
+
+    It 'keeps the session-start digest hook' {
+        $commands = @($script:Settings.hooks.SessionStart | ForEach-Object { $_.hooks } | ForEach-Object { $_.command })
+        $commands | Should -Contain 'pwsh -NoProfile -File "$CLAUDE_PROJECT_DIR/bin/Get-SessionStart.ps1" -Json'
+    }
+}

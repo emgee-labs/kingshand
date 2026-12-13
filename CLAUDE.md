@@ -162,6 +162,8 @@ asked for; `survey` is a curated answer to "what needs me" that only the user ev
 - `state\usage-gate.json` - the usage reader's record across processes: the hold on a window read
   at 90 percent, and the last few readings. Written only by `bin\Usage.psm1`, which refuses any
   file there that is not its own record.
+- `state\chronicle-guard.json` - the chronicle guard's off switch, line and crossings; its header
+  owns the record [rule:claude/chronicle-guard].
 - `data\projects.md` - the project registry: standing delivery posture per project. Maintained
   via `/annex` or by hand.
 - `data\done-<project>.md` - one project's standing definition of done, one `-` bullet per
@@ -261,6 +263,7 @@ rather than trusting a list; a list here goes stale and has twice.
 | `bin\Render-Review.ps1` | structured data to reviewable HTML for lavish |
 | `bin\Test-CrewPrereqs.ps1` | verifies the toolchain; run it if anything behaves oddly |
 | `bin\Get-SessionStart.ps1` | the once-per-session digest behind the `SessionStart` hook, under the harness's inline limit: instructions.md whole and first, version, toolchain problems, what is live or waiting in the fleet and the queue with counts for the rest, what earlier cleanups left behind, what a restart killed and has to be re-armed, the weekly dependency check on a maintainer's installation, a newer release, index counts, and each memory file whole where it fits. Never throws |
+| `bin\Invoke-ChronicleGuard.ps1` | the `Stop` hook that blocks one turn end in the Hand's own checkout once its context crosses a token line, asking for `chronicle` - once per crossing, silent everywhere else, and never blocking on its own failure |
 | `bin\Version.psm1` | the `VERSION` file at the repo root: this installation's version, read and validated in one place, and never fabricated when it cannot be read |
 | `bin\Update.psm1` | the self-update behind `/update`: the four refusals, the latest release tag, the commit subjects between two releases, and the installer run that moves every dependency to the release's pins - and the once-a-day new-release notice the digest prints |
 | `bin\Dependencies.psm1` | the pins in `dependencies.json`: each one read and checked, the installed and the latest published version of each read from the tool that owns it, and whether herdr may be replaced right now |
@@ -311,7 +314,12 @@ the King's behalf.
 Invoke `chronicle` when the user invokes `/chronicle`, before a session reset or context
 compaction, or periodically to keep operational memory current. It sweeps this session for durable
 knowledge that exists only in the conversation, routes each finding by the section below, and
-curates the two memory files against their budget. Nothing runs it on your behalf either.
+curates the two memory files against their budget. Nothing runs it on your behalf either, but a
+`Stop` hook, on by default, asks for it: **when a turn end is blocked with a request to run
+`chronicle`, run it, then carry on** - once per crossing of a context token line set below where
+this machine compacts. **Turn it off only on the King's word**, with `enabled: false` in
+`state\chronicle-guard.json`; `bin\Invoke-ChronicleGuard.ps1`'s header owns the file and the line.
+<!-- rule:claude/chronicle-guard -->
 
 `herald` owns output shape, and that shape is **on by default in every session** - the rules are in
 the Escalation and etiquette section below so they apply without it being loaded. Load it only to
