@@ -207,6 +207,8 @@ Describe 'a worker''s settings approve the project''s own MCP servers and allow 
         @{ name = 'JSON that is not an object';      text = '["alpha"]';               why = '*not hold a JSON object*' }
         @{ name = 'JSON null';                       text = 'null';                    why = '*not hold a JSON object*' }
         @{ name = 'servers that are not an object';  text = '{ "mcpServers": ["a"] }'; why = '*''mcpServers'' value that is not an object*' }
+        @{ name = 'a server named twice';            text = '{ "mcpServers": { "a": {}, "a": {} } }'; why = '*could not be read as JSON*' }
+        @{ name = 'the servers key named twice';     text = '{ "mcpServers": {}, "mcpServers": {} }'; why = '*could not be read as JSON*' }
     ) {
         Set-McpJson $script:Worktree $text
         $r = Get-ProjectMcpServers -Path $script:Worktree

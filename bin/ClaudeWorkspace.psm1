@@ -117,12 +117,19 @@ function Get-ProjectMcpServers {
     if ($root -isnot [System.Text.Json.Nodes.JsonObject]) {
         return & $say 'unreadable' @() "$file does not hold a JSON object"
     }
-    if (-not $root.ContainsKey('mcpServers')) { return & $say 'read' @() '' }
-    $servers = $root['mcpServers']
-    if ($servers -isnot [System.Text.Json.Nodes.JsonObject]) {
-        return & $say 'unreadable' @() "$file has an 'mcpServers' value that is not an object"
+    # JsonNode parses an object lazily, so a repeated key is met only on first touch - every touch
+    # is inside the try, and that file is unreadable rather than a throw out of here.
+    try {
+        if (-not $root.ContainsKey('mcpServers')) { return & $say 'read' @() '' }
+        $servers = $root['mcpServers']
+        if ($servers -isnot [System.Text.Json.Nodes.JsonObject]) {
+            return & $say 'unreadable' @() "$file has an 'mcpServers' value that is not an object"
+        }
+        $names = @($servers | ForEach-Object { $_.Key })
+    } catch {
+        return & $say 'unreadable' @() "$file could not be read as JSON ($($_.Exception.Message))"
     }
-    & $say 'read' @($servers | ForEach-Object { $_.Key }) ''
+    & $say 'read' $names ''
 }
 
 # The names to approve for one directory, with an unreadable file reported by name as a warning
