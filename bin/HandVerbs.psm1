@@ -493,7 +493,8 @@ function Complete-ReadOnlyCloseOut {
         $null = Add-IndexEntry -Path $report -Project $p -DataPath $DataPath -Summary $Summary
     }
     $null = Invoke-HandStep $res 'attach-report' {
-        $rel = [System.IO.Path]::GetRelativePath($Root, $report)
+        # tasks-axi takes only `data/<id>/report.md`, forward slashes on every platform.
+        $rel = [System.IO.Path]::GetRelativePath($Root, $report) -replace '\\', '/'
         Invoke-HandTasksAxi -Root $Root -Arguments @('update', $WorkerId, '--report', $rel)
     }
     $null = Invoke-HandStep $res 'reported' {

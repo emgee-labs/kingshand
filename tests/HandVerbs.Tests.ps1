@@ -399,7 +399,9 @@ Describe 'Complete-ReadOnlyCloseOut' {
                  -DataPath $r.data -StatePath $r.state -FlagPath $r.flag -Root $r.root
         $v.ok | Should -BeTrue
         @($v.ran) | Should -Be @('check', 'index-report', 'attach-report', 'reported', 'close-item', 'cleanup', 'journal')
-        @($script:AxiCalls) | Should -Be @("update | w1 | --report | $(Join-Path 'data' 'w1' 'report.md')",
+        # tasks-axi refuses --report unless it reads `data/<id>/report.md` with forward slashes, on
+        # every platform - a backslash path exits 2 with VALIDATION_ERROR.
+        @($script:AxiCalls) | Should -Be @('update | w1 | --report | data/w1/report.md',
                                            'done | w1 | --note | findings relayed')
         (Get-Rec $r).stage | Should -Be 'reported'
         (Get-Rec $r).landed | Should -BeFalse
