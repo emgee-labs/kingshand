@@ -1596,7 +1596,7 @@ Describe 'a session worker is printed as one worker with its list of items' {
 # the limit again: 833 recorded, 217 of them stale, and of the unfinished ones 26 read not live
 # while still recorded as working and 9 not live and waiting on the King. Liveness is read, from a
 # herdr stand-in whose server is stopped, because what the digest may count rather than name turns
-# on a liveness read that ran. data\kh-digest-over-limit-content\report.md holds the measurement.
+# on a liveness read that ran.
 Describe 'the digest arrives whole, under the harness''s inline limit' {
     BeforeAll {
         $script:Limit = 10000
@@ -1687,7 +1687,8 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
         }
 
         $script:Real     = New-RealisticFixture 'realistic'
-        $script:RealText = Get-RealisticDigest $script:Real    }
+        $script:RealText = Get-RealisticDigest $script:Real
+    }
 
     It 'stays under the limit at this installation''s own size, with a tenth of it to spare' {
         $script:RealText.Length | Should -BeLessOrEqual $script:Headroom -Because (
