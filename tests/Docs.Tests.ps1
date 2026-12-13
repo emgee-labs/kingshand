@@ -11287,6 +11287,8 @@ Describe 'the dependency pins are a contract with one owner' {
             -Phrase 'the `statute` skill''s Dependency pins section owns that contract'
         Assert-Phrase -Text $script:UpdatePins -Where 'the update skill' `
             -Phrase 'herdr is never replaced while its server is running'
+        Assert-Phrase -Text $script:UpdatePins -Where 'the update skill' `
+            -Phrase 'the review gate never while one of its runs is in progress'
     }
 }
 

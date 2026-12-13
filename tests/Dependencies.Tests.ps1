@@ -360,6 +360,287 @@ Describe 'Test-HerdrReplaceable lets herdr be replaced only under a stopped serv
     }
 }
 
+Describe 'Get-ReviewGateServiceState asks the gate''s own daemon status' {
+    BeforeAll {
+        Import-Module "$PSScriptRoot\TestExecutable.psm1" -Force
+
+        # A stand-in gate that prints one fixed answer to anything it is asked, and exits as told.
+        function New-StatusGate {
+            param([string[]]$Lines, [int]$Exit = 0)
+            $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            $cmd = @($Lines | ForEach-Object { "echo $_" }) + @("exit /b $Exit")
+            $sh  = @($Lines | ForEach-Object { "echo '$_'" }) + @("exit $Exit")
+            New-TestExecutable -Path (Join-Path $dir 'no-mistakes') -Cmd $cmd -Sh $sh
+        }
+    }
+
+    It 'reads a running service' {
+        $gate = New-StatusGate -Lines @('  * daemon running (pid 15508)')
+        (Get-ReviewGateServiceState -GatePath $gate).state | Should -Be 'running'
+    }
+
+    It 'reads a stopped service' {
+        $gate = New-StatusGate -Lines @('  o daemon not running')
+        (Get-ReviewGateServiceState -GatePath $gate).state | Should -Be 'stopped'
+    }
+
+    It 'reads anything else as unknown, with what the gate said' {
+        $gate = New-StatusGate -Lines @('daemon is having a think')
+        $s = Get-ReviewGateServiceState -GatePath $gate
+        $s.state  | Should -Be 'unknown'
+        $s.detail | Should -Match 'daemon is having a think'
+    }
+
+    It 'reads two lines as unknown rather than picking one' {
+        $gate = New-StatusGate -Lines @('o daemon not running', 'o daemon running (pid 1)')
+        (Get-ReviewGateServiceState -GatePath $gate).state | Should -Be 'unknown'
+    }
+
+    It 'reads a non-zero exit as unknown, naming the exit' {
+        $gate = New-StatusGate -Lines @('o daemon not running') -Exit 3
+        $s = Get-ReviewGateServiceState -GatePath $gate
+        $s.state  | Should -Be 'unknown'
+        $s.detail | Should -Match 'exited 3'
+    }
+
+    It 'reads a gate that is not there as unknown' {
+        $s = Get-ReviewGateServiceState -GatePath (Join-Path $TestDrive 'no-such-gate')
+        $s.state  | Should -Be 'unknown'
+        $s.detail | Should -Match 'could not be run'
+    }
+}
+
+Describe 'Invoke-ReviewGateReplacement replaces the gate only with its service stopped' {
+    BeforeAll {
+        # The gate's own commands, stood in for by one fake that keeps the service's state and
+        # records every command it was asked, in order.
+        Mock -ModuleName Dependencies Invoke-ReviewGateCommand {
+            $g = $script:Gate
+            $verb = $Arguments -join ' '
+            $g.calls.Add($verb)
+            switch ($verb) {
+                'daemon status' {
+                    if ($g.statusAnswer) { return $g.statusAnswer }
+                    $line = if ($g.running) { 'o daemon running (pid 42)' } else { 'o daemon not running' }
+                    return [pscustomobject]@{ exit = 0; out = @($line); err = '' }
+                }
+                'daemon stop' {
+                    if ($g.stopExit -eq 0 -and $g.stopWorks) { $g.running = $false }
+                    if ($g.stopExit -eq 0 -and $g.statusAfterStop) { $g.statusAnswer = $g.statusAfterStop }
+                    return [pscustomobject]@{ exit = $g.stopExit; out = @($g.stopOut); err = '' }
+                }
+                'daemon start' {
+                    if ($g.startExit -eq 0 -and $g.startWorks) { $g.running = $true }
+                    return [pscustomobject]@{ exit = $g.startExit; out = @($g.startOut); err = '' }
+                }
+            }
+            throw "unexpected gate command: $verb"
+        }
+
+        function Reset-Gate {
+            param([bool]$Running = $true)
+            $script:Gate = @{
+                running = $Running; calls = [System.Collections.Generic.List[string]]::new()
+                stopExit = 0; stopOut = 'o daemon stopped'; stopWorks = $true; statusAfterStop = $null
+                startExit = 0; startOut = 'o daemon started'; startWorks = $true; statusAnswer = $null
+            }
+        }
+
+        # A replacement that records what the gate's service looked like when it ran.
+        function New-Replace {
+            param([bool]$Result = $true)
+            $script:ReplaceSaw = $null
+            if ($Result) { return { $script:ReplaceSaw = $script:Gate.running; $true } }
+            { $script:ReplaceSaw = $script:Gate.running; $false }
+        }
+
+        $script:GateExe = Join-Path $TestDrive 'no-mistakes.exe'
+        Set-Content -LiteralPath $script:GateExe -Value 'stand-in'
+    }
+
+    It 'stops the service, confirms it stopped, replaces, and starts it again' {
+        Reset-Gate
+        $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+        $r.ok        | Should -BeTrue
+        $r.replaced  | Should -BeTrue
+        $r.stopped   | Should -BeTrue
+        $r.restarted | Should -BeTrue
+        $script:ReplaceSaw | Should -BeFalse -Because 'the binary is written only with the service down'
+        $script:Gate.calls -join ', ' |
+            Should -Be 'daemon status, daemon stop, daemon status, daemon start, daemon status'
+        $script:Gate.running | Should -BeTrue
+    }
+
+    It 'never forces the stop, so the gate keeps its own refusal' {
+        Reset-Gate
+        $null = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+        $script:Gate.calls | Where-Object { $_ -match 'force' } | Should -BeNullOrEmpty
+    }
+
+    It 'refuses while a gate run is in progress, naming it in the gate''s own words' {
+        Reset-Gate
+        $script:Gate.stopExit = 1
+        $script:Gate.stopOut  = @('active pipeline runs:', '01ABC  feature-x  running')
+        $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+        $r.ok        | Should -BeFalse
+        $r.attempted | Should -BeFalse
+        $r.reason    | Should -Match '01ABC'
+        $r.reason    | Should -Match 'feature-x'
+        $r.replaced  | Should -BeFalse
+        $script:ReplaceSaw | Should -BeNullOrEmpty -Because 'nothing is written when the service will not stop'
+        $script:Gate.calls -join ', ' | Should -Be 'daemon status, daemon stop'
+        $script:Gate.running | Should -BeTrue
+    }
+
+    It 'refuses when the stop fails for any other reason, saying what the gate said' {
+        Reset-Gate
+        $script:Gate.stopExit = 2
+        $script:Gate.stopOut  = 'permission denied'
+        $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+        $r.attempted | Should -BeFalse
+        $r.reason    | Should -Match 'could not be stopped'
+        $r.reason    | Should -Match 'permission denied'
+    }
+
+    It 'refuses when the service still reads as running after a stop that said it worked' {
+        Reset-Gate
+        $script:Gate.stopWorks = $false
+        $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+        $r.attempted | Should -BeFalse
+        $r.reason    | Should -Match 'still running'
+        $script:ReplaceSaw | Should -BeNullOrEmpty
+    }
+
+    It 'refuses when the service cannot be read after the stop' {
+        Reset-Gate
+        $script:Gate.statusAfterStop = [pscustomobject]@{ exit = 0; out = @('???'); err = '' }
+        $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+        $r.attempted | Should -BeFalse
+        $r.reason    | Should -Match 'unreadable'
+    }
+
+    It 'refuses when whether the service is running cannot be read, and stops nothing' {
+        Reset-Gate
+        $script:Gate.statusAnswer = [pscustomobject]@{ exit = 5; out = @(); err = 'socket gone' }
+        $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+        $r.attempted | Should -BeFalse
+        $r.reason    | Should -Match 'could not be read'
+        $r.reason    | Should -Match 'socket gone'
+        $script:Gate.calls -join ', ' | Should -Be 'daemon status'
+    }
+
+    It 'replaces without stopping or starting a service that was not running' {
+        Reset-Gate -Running $false
+        $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+        $r.ok        | Should -BeTrue
+        $r.stopped   | Should -BeFalse
+        $r.restarted | Should -BeNullOrEmpty
+        $script:Gate.calls -join ', ' | Should -Be 'daemon status'
+        $script:Gate.running | Should -BeFalse
+    }
+
+    It 'asks the gate nothing where there is no gate yet' {
+        Reset-Gate
+        $r = Invoke-ReviewGateReplacement -GatePath (Join-Path $TestDrive 'not-yet.exe') -Replace (New-Replace)
+        $r.ok | Should -BeTrue
+        $script:Gate.calls.Count | Should -Be 0
+    }
+
+    It 'starts the service again when the replacement fails' {
+        Reset-Gate
+        $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace -Result $false)
+        $r.ok        | Should -BeFalse
+        $r.attempted | Should -BeTrue
+        $r.replaced  | Should -BeFalse
+        $r.restarted | Should -BeTrue
+        $r.reason    | Should -Match 'could not be written'
+        $script:Gate.running | Should -BeTrue
+    }
+
+    It 'starts the service again when the replacement throws, and names the throw' {
+        Reset-Gate
+        $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace { throw 'disk full' }
+        $r.replaced  | Should -BeFalse
+        $r.restarted | Should -BeTrue
+        $r.reason    | Should -Match 'disk full'
+    }
+
+    It 'says plainly when the service does not start again' {
+        Reset-Gate
+        $script:Gate.startExit = 1
+        $script:Gate.startOut  = 'service registration failed'
+        $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+        $r.ok        | Should -BeFalse
+        $r.replaced  | Should -BeTrue
+        $r.restarted | Should -BeFalse
+        $r.reason    | Should -Match 'did not start again'
+        $r.reason    | Should -Match 'service registration failed'
+        $r.reason    | Should -Match ([regex]::Escape('no-mistakes daemon start'))
+    }
+
+    It 'says plainly when a start that said it worked leaves the service down' {
+        Reset-Gate
+        $script:Gate.startWorks = $false
+        $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+        $r.restarted | Should -BeFalse
+        $r.reason    | Should -Match 'not running afterwards'
+    }
+
+    It 'runs the replacement in its caller''s scope, so it sees the caller''s own variables' {
+        Reset-Gate
+        function Invoke-CallerShape {
+            $archive = 'from-the-caller'
+            $replace = { $script:ReplaceSaw = $archive; $true }
+            Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace $replace
+        }
+        (Invoke-CallerShape).ok | Should -BeTrue
+        $script:ReplaceSaw | Should -Be 'from-the-caller'
+    }
+
+    Context 'the binary stays locked for a moment after the service stops' {
+        BeforeAll {
+            InModuleScope Dependencies { $script:GateReleaseWaitMs = 300; $script:GateReleasePollMs = 10 }
+        }
+        AfterAll {
+            InModuleScope Dependencies { $script:GateReleaseWaitMs = 10000; $script:GateReleasePollMs = 250 }
+        }
+
+        It 'waits for the binary to be released, then replaces it' {
+            Reset-Gate
+            $script:FreeAsks = 0
+            Mock -ModuleName Dependencies Test-ReviewGateBinaryFree {
+                $script:FreeAsks++
+                $script:FreeAsks -ge 3 -and -not $script:Gate.running
+            }
+            $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+            $r.ok        | Should -BeTrue
+            $r.replaced  | Should -BeTrue
+            $r.restarted | Should -BeTrue
+            $script:FreeAsks   | Should -Be 3
+            $script:ReplaceSaw | Should -BeFalse
+        }
+
+        It 'refuses when the binary is still held at the deadline, and starts the service again' {
+            Reset-Gate
+            Mock -ModuleName Dependencies Test-ReviewGateBinaryFree { $false }
+            $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+            $r.ok        | Should -BeFalse
+            $r.attempted | Should -BeFalse
+            $r.replaced  | Should -BeFalse
+            $r.stopped   | Should -BeTrue
+            $r.restarted | Should -BeTrue
+            $r.reason    | Should -Match 'held open'
+            $r.reason    | Should -Match ([regex]::Escape($script:GateExe))
+            $r.reason    | Should -Match ([regex]::Escape('-SyncPins'))
+            $script:ReplaceSaw | Should -BeNullOrEmpty -Because 'nothing is written to a held binary'
+            $script:Gate.calls -join ', ' |
+                Should -Be 'daemon status, daemon stop, daemon status, daemon start, daemon status'
+            $script:Gate.running | Should -BeTrue
+        }
+    }
+}
+
 Describe 'the weekly pin report' {
     BeforeAll {
         $script:ReportRoot = New-PinRoot -Json "{$($script:HerdrEntry),$($script:NpmEntry),$($script:GhEntry)}"

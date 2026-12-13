@@ -45,7 +45,8 @@ again now**, before doing anything else - you were started on the old ones. If `
 false, say that plainly with `installError`: the update landed but the installer did not finish, so
 this installation may be configured for the version it left behind. The usual cause is a
 dependency the installer could not move to the release's pin - herdr is never replaced while its
-server is running - and `installError` names it and what to do.
+server is running, and the review gate never while one of its runs is in progress - and
+`installError` names it and what to do.
 
 **`already-current`** - one line. They are on the latest release, and name it.
 
