@@ -227,7 +227,8 @@ gate, `lavish-axi` and `tasks-axi` that this release was verified with, and the
 oldest Claude Code it needs. The installer reports each one against what you have, and
 `.\install.ps1 -SyncPins` moves each to its pin - never past it, only the copies the installer
 itself owns, and never herdr while its server is running. The review gate's background service is
-stopped for its move and started again, and the move waits while a gate run is in progress.
+stopped for its move and started again. While a gate run is in progress the move is refused rather
+than breaking that run - let it finish, then run `.\install.ps1 -SyncPins` again.
 `/update` runs that for you after it moves to a new release.
 
 ### Talk to it
