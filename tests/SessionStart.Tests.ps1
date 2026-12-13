@@ -1560,7 +1560,7 @@ Describe 'a session worker is printed as one worker with its list of items' {
                                         items = @(@{ id = 'T-1001'; kind = 'ticket' }, @{ id = 'fix-header'; kind = 'adhoc' }) }
                 'acme-web-session' = @{ ticket = 'T-2001'; kind = 'ticket'; repo = 'acme-web'; stage = 'implementing'
                                         session = $true; items = @(@{ label = 'T-2001' }) }
-                'T-3001'           = @{ ticket = 'T-3001'; kind = 'ticket'; repo = 'acme-docs'; stage = 'ready' }
+                'T-3001'           = @{ ticket = 'T-3001'; kind = 'ticket'; repo = 'acme-docs'; stage = 'dispatched' }
             }
         } | ConvertTo-Json -Depth 10 | Set-Content -Path $script:Sess.State -Encoding utf8
         $script:SessText = Get-Digest $script:Sess
@@ -1581,7 +1581,7 @@ Describe 'a session worker is printed as one worker with its list of items' {
     It 'prints an ordinary worker exactly as before' {
         $line = @($script:SessText -split "`r?`n" | Where-Object { $_ -match '^\s*- T-3001 ' })[0]
         # The ticket is said only where it differs from the worker id, which it does not here.
-        $line.Trim() | Should -Be '- T-3001 (acme-docs) stage ready, liveness unknown'
+        $line.Trim() | Should -Be '- T-3001 (acme-docs) stage dispatched, liveness unknown'
     }
 }
 
@@ -1710,7 +1710,7 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
         foreach ($id in $waiting) {
             $script:RealText | Should -Match "[:,] $([regex]::Escape($id))(,|;|`r?`n|$)" -Because "$id waits on the King"
         }
-        $line = @($script:RealText -split "`r?`n" | Where-Object { $_.StartsWith('  Not live, waiting on you - ') })
+        $line = @($script:RealText -split "`r?`n" | Where-Object { $_.StartsWith('  Waiting on you, not read live - ') })
         $line.Count | Should -Be 1
         $line[0].Contains('gating: worker-task-number-26, worker-task-number-27') | Should -BeTrue
         $script:RealText.Contains('  Not live but recorded as working: 26 - `rally` reconciles them.') |
@@ -1728,10 +1728,32 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
         $crew | ConvertTo-Json -Depth 10 | Set-Content -Path $f.State -Encoding utf8
         $text = Get-RealisticDigest $f
         $text | Should -Match '(?m)^\s*- worker-task-number-26 .*stage paused, not live'
-        $line = @($text -split "`r?`n" | Where-Object { $_.StartsWith('  Not live, waiting on you - ') })
+        $line = @($text -split "`r?`n" | Where-Object { $_.StartsWith('  Waiting on you, not read live - ') })
         $line.Count | Should -Be 1
         $line[0] | Should -Not -Match 'paused|worker-task-number-26(,|;|$)'
         $line[0].Contains('gating: worker-task-number-27, worker-task-number-28') | Should -BeTrue
+    }
+
+    # The cap on the full lines once cut every worker waiting on the King when liveness could not be
+    # read, because the 26 recorded as working and the 217 stale ones then all kept full lines.
+    It 'names every worker waiting on the King when liveness cannot be read' {
+        $brokenDir = Join-Path $TestDrive 'herdr-realistic-broken'
+        New-Item -ItemType Directory -Force -Path $brokenDir | Out-Null
+        $null = New-TestExecutable -Path (Join-Path $brokenDir 'herdr') `
+            -Cmd @('echo something herdr would never print', 'exit /b 3') -Sh @("echo 'something herdr would never print'", 'exit 3')
+        $f = New-RealisticFixture 'realistic-liveness-unknown'
+        $saved = $env:PATH
+        try {
+            $env:PATH = $brokenDir + [IO.Path]::PathSeparator + $env:PATH
+            $text = Get-Digest $f -QueueToon (New-RealisticQueue)
+        } finally { $env:PATH = $saved }
+        $text.Contains('STALE-WORKERS: unreadable (liveness unknown)') | Should -BeTrue
+        $line = @($text -split "`r?`n" | Where-Object { $_.StartsWith('  Waiting on you, not read live - ') })
+        $line.Count | Should -Be 1
+        foreach ($id in @(26..34 | ForEach-Object { "worker-task-number-$_" })) {
+            $line[0] | Should -Match "[:,] $([regex]::Escape($id))(,|;|$)" -Because "$id waits on the King"
+        }
+        $text.Contains('Not live but recorded as working') | Should -BeFalse -Because 'an unknown read counts nobody away'
     }
 
     It 'shares one line between projects whose posture is the same' {
@@ -2210,7 +2232,7 @@ Describe 'stale worker records get a line of their own' {
         $text.Contains('Workers: 4 recorded - 1 live or not finished, 2 stale, 1 landed') | Should -BeTrue
         $text.Contains('STALE-WORKERS: 2 not live and over a week old - 1 auto, 1 ask. ' +
                        'Get-CrewStale lists them, Move-CrewToArchive moves one.') | Should -BeTrue
-        $text.Contains('- still-recent') | Should -BeTrue
+        $text | Should -Match '(?m)^  Waiting on you, not read live - gating: still-recent$'
         $text.Contains('- gone-and-old') | Should -BeFalse -Because 'a stale record is counted, not named'
         $text.Contains('- parked-and-old') | Should -BeFalse
         $text | Should -Not -Match '(?m)^\s*STALE: ' -Because 'the index line keeps its own name'
@@ -2223,14 +2245,14 @@ Describe 'stale worker records get a line of their own' {
             ConvertTo-Json -Depth 10 | Set-Content -Path $f.State -Encoding utf8
         $text = Get-DigestWithHerdr $f $script:Stopped
         $text.Contains('STALE-WORKERS') | Should -BeFalse
-        $text.Contains('- fresh') | Should -BeTrue
+        $text | Should -Match '(?m)^  Waiting on you, not read live - gating: fresh$'
     }
 
     It 'says the stale count is unreadable and sets nothing aside when liveness cannot be read' {
         $text = Get-DigestWithHerdr (New-StaleFixture 'stale-unknown') $script:Broken
         $text.Contains('STALE-WORKERS: unreadable (liveness unknown) - none set aside; Get-CrewStale says why.') | Should -BeTrue
         $text.Contains('- gone-and-old') | Should -BeTrue -Because 'an unknown read hides nobody'
-        $text.Contains('- parked-and-old') | Should -BeTrue
+        $text | Should -Match '(?m)^  Waiting on you, not read live - .*ready: parked-and-old' -Because 'an unknown read hides nobody'
         $text.Contains(' stale, ') | Should -BeFalse
         $text.Contains('STALE-COPIES') | Should -BeFalse -Because 'one failure is said once'
     }

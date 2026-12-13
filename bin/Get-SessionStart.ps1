@@ -654,23 +654,25 @@ try {
     # `rally`'s to reconcile, and Get-CrewStatus names every one when that work starts. Printed in
     # full they were the bulk of the list and pushed the workers waiting on his approval past the
     # cap, which is the one thing this list must never do. Only a read that ran can say not live -
-    # a worker whose liveness is unknown keeps its full line.
+    # a worker recorded as working whose liveness is unknown keeps its full line.
     #
-    # A not-live worker waiting on the King - `gating` or `ready` - is named by id on one line rather
-    # than one line each: what it waits on is its stage, the same for all of them, and the id is what
-    # he answers to. Any other unfinished stage, `paused` among them, waits on a relaunch rather than
-    # on him, so it keeps its full line.
+    # A worker waiting on the King - `gating` or `ready` - that is not read live is named by id on one
+    # line rather than one line each: what it waits on is its stage, the same for all of them, and the
+    # id is what he answers to. Naming it hides nobody, so it is named there whether or not liveness
+    # could be read, and the cap on the full lines can never cut it. Any other unfinished stage,
+    # `paused` among them, waits on a relaunch rather than on him, so it keeps its full line.
     #
     # NOT LIVE IS TRUSTED ONLY WHERE LIVENESS WAS READ. The snapshot reads a herdr that answered
     # nothing usable as no live agents, so its `live` is false either way; Get-CrewStale above asks
-    # the one liveness reader that tells the two apart. Where that read failed, every unfinished
-    # worker keeps its full line, so an unknown read hides nobody.
+    # the one liveness reader that tells the two apart. Where that read failed, a worker recorded as
+    # working keeps its full line rather than being counted, so an unknown read hides nobody.
     $isWorking  = { param($w) "$($w.stage)" -in @('dispatched', 'implementing') }
     $isAwaiting = { param($w) "$($w.stage)" -in @('gating', 'ready') }
     $notLive    = { param($w) $w.live -eq $false -and -not $script:StaleUnreadable }
     $stalled    = @($active | Where-Object { (& $notLive $_) -and (& $isWorking $_) })
-    $awaiting   = @($active | Where-Object { (& $notLive $_) -and (& $isAwaiting $_) })
-    $fullLine   = @($active | Where-Object { -not (& $notLive $_) -or -not ((& $isWorking $_) -or (& $isAwaiting $_)) })
+    $awaiting   = @($active | Where-Object { -not (& $isLive $_) -and (& $isAwaiting $_) })
+    $fullLine   = @($active | Where-Object {
+        -not (((& $notLive $_) -and (& $isWorking $_)) -or (-not (& $isLive $_) -and (& $isAwaiting $_))) })
     $named      = @($fullLine) + @($awaiting)
 
     # Projects: listed where something is live or waiting - a worker above, a hold on a decision of
@@ -796,7 +798,7 @@ try {
             $byStage = @($awaiting | Group-Object { "$($_.stage)" } | ForEach-Object {
                 "$($_.Name): " + (@($_.Group | ForEach-Object { "$($_.id)" }) -join ', ')
             })
-            Add-Line ('  Not live, waiting on you - ' + ($byStage -join '; '))
+            Add-Line ('  Waiting on you, not read live - ' + ($byStage -join '; '))
         }
         if ($stalled.Count -gt 0) {
             Add-Line "  Not live but recorded as working: $($stalled.Count) - ``rally`` reconciles them."
