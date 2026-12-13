@@ -115,6 +115,10 @@ Run every command from `$env:KINGSHAND_HOME` so `.tasks.toml` resolves.
 | repair a reason that does not say which of the two open holds it is | `tasks-axi hold <key> --reason "<the reason, restated to say either that the question is with him and what he has to choose, or that you are answering it in his stead under petition's test and which way>" --kind captain` - re-running `hold` under the same key rewrites the reason in place without opening a second hold, which is why this is a repair and not something to run by habit. **The `--kind` is not optional on this row.** An omitted one is not left alone: it is cleared to `-`, and the hold stops being a captain hold, which drops the decision out of King's Call and out of the open-hold lookup that recovers an orphaned registration |
 | repair a hold closed without its answer | `tasks-axi done <key> --note "<answered or declined>: ..."` backfills the note without moving the close date; where authorised work was never routed, `tasks-axi reopen <key>` first, then route it and close normally |
 
+**`Register-SteadDecision` in `bin\HandVerbs.psm1` runs the in-stead row as one call**, in its
+order, then the away journal's `decided` entry with its mandatory basis. It decides nothing:
+whether the decision may be answered at all is `petition`'s, settled before the call.
+
 Seven mechanical facts this depends on, each confirmed against the tool rather than assumed:
 
 - **`add` is idempotent under the same key. `hold` is not.** Re-running `add` prints
