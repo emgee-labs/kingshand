@@ -86,7 +86,8 @@ Set-StrictMode -Version Latest
 # never deleted: the archive is written first and crew.json second, so a move that stops half way
 # leaves the record in both files rather than in neither. Move-CrewToArchive refuses an id the
 # archive already holds, an id herdr reads as live, any id while liveness cannot be read, an id
-# Get-CrewStale does not list, and an archive file that is not one this module wrote. No copy on disk is touched by any of it.
+# Get-CrewStale does not list, and an archive file that is not one this module wrote. No copy on
+# disk is touched by any of it.
 
 $script:ValidStages = @('dispatched', 'implementing', 'gating', 'ready', 'landed', 'failed', 'paused',
                         'reported')
@@ -641,6 +642,7 @@ function Move-CrewToArchive {
         [string]$StatePath = (Join-Path (Get-KingshandHome) 'state' 'crew.json'),
         # Left off, the archive beside -StatePath, which is the one the readers find.
         [string]$ArchivePath = '',
+        # The data\ directory Get-CrewStale reads for its evidence when deciding the id is stale.
         [string]$DataPath    = (Join-Path (Get-KingshandHome) 'data'),
         # A Get-HerdrLiveness answer, for a caller that has one already. Left off, herdr is read.
         $Liveness = $null
