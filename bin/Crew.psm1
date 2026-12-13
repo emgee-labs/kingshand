@@ -63,6 +63,33 @@ Set-StrictMode -Version Latest
 # `pane_id` is the herdr pane dispatch started the worker in, absent on records from before it was
 # kept, and `torn_down_at` says its cleanup finished. bin\Teardown.psm1 reads the first and writes
 # the second.
+#
+# STALE RECORDS AND THE ARCHIVE. A record's stage moves only when the Hand moves it, so a worker
+# abandoned at `dispatched` or `ready` reads as unfinished work for ever, and every status read, the
+# session-start digest and the pulse pay for it. Get-CrewStale names those records and
+# Move-CrewToArchive moves one into `state\crew-archive.json` beside crew.json. THIS COMMENT OWNS
+# WHAT STALE MEANS AND WHO MAY MOVE WHAT; every other mention points here.
+#
+#   Stale     not over by Test-CrewStageOver, read by herdr as not live, and dispatched more than
+#             7 days ago. A liveness read that comes back unknown makes nothing stale - Get-CrewStale
+#             throws naming the read instead of answering - and a record whose dispatch time cannot
+#             be read is not stale, because its age is not known.
+#   auto      a stale record whose cleanup is recorded, or whose copy is already gone from disk, and
+#             that is not parked on a decision. There is nothing left to do on it, so the Hand moves
+#             it without asking the King (his word, 2026-12-13).
+#   ask       every other stale record: its copy is still on disk, its copy path cannot be read, it
+#             is a checkout worker with no cleanup recorded (its "copy" is the project's own
+#             checkout, which says nothing), or it carries a `waiting_on` pointer whose hold has to
+#             be read in the queue first. These are listed for the King to sort, once.
+#
+# NOTHING MOVES ON ITS OWN. The digest only counts them; the Hand runs the move. A record is moved,
+# never deleted: the archive is written first and crew.json second, so a move that stops half way
+# leaves the record in both files rather than in neither. Archive entries are keyed by id plus
+# archive time and carry their own `id`, so a reused id archives alongside the old one, and
+# "already archived" means the same id and the same dispatch time. Move-CrewToArchive refuses a
+# record the archive already holds, an id herdr reads as live, any id while liveness cannot be
+# read, an id Get-CrewStale does not list, and an archive file that is not one this module wrote.
+# No copy on disk is touched by any of it.
 
 $script:ValidStages = @('dispatched', 'implementing', 'gating', 'ready', 'landed', 'failed', 'paused',
                         'reported')
@@ -84,6 +111,17 @@ $script:ValidKinds  = @('ticket', 'adhoc')
 # the key-that-matches-no-hold this guard exists to refuse, and a trailing newline is what a
 # pasted or here-string value arrives with. \z matches the end of the string and nothing else.
 $script:HoldKeyPattern = '\A[A-Za-z0-9][A-Za-z0-9._-]*\z'
+
+# The stale-record rule in the header: how old an unfinished, not-live record must be, the archive's
+# file name beside crew.json, and the marker that says an archive file is this module's own.
+$script:StaleAfterDays = 7
+$script:ArchiveLeaf    = 'crew-archive.json'
+$script:ArchiveKind    = 'kingshand-crew-archive'
+
+# NOT -Force - a module never forces a nested import. The `statute` skill's style rules own why.
+# Paths for the default home, Herdr for liveness and for the herdr name a worker id maps to.
+Import-Module (Join-Path $PSScriptRoot 'Paths.psm1')
+Import-Module (Join-Path $PSScriptRoot 'Herdr.psm1')
 
 function New-CrewState {
     [CmdletBinding()]
@@ -413,6 +451,266 @@ function Import-CrewState {
     $raw
 }
 
+# ---------------------------------------------------------------------------------------------
+# Stale records and the archive - the header owns the rule.
+# ---------------------------------------------------------------------------------------------
+
+# The archive's path: `crew-archive.json` beside the crew.json at -StatePath. One owner of the name,
+# so every reader of the archive finds the same file for the same crew.json.
+function Get-CrewArchivePath {
+    [CmdletBinding()]
+    param([string]$StatePath = (Join-Path (Get-KingshandHome) 'state' 'crew.json'))
+    Join-Path (Split-Path -Parent $StatePath) $script:ArchiveLeaf
+}
+
+# The archive as a hashtable - `kind` and `workers`, each archived record keyed by
+# `<id>@<archived_at>` and carrying `id`, `archived_at` and `archive_reason` beside its own fields.
+# An absent file is an empty archive, which is the ordinary state before anything has been moved. A file that is there and is not this module's own - it will
+# not parse, or it carries no archive marker - throws naming why, because it is never read as empty
+# and never written over.
+function Import-CrewArchive {
+    [CmdletBinding()]
+    param([string]$ArchivePath = (Get-CrewArchivePath))
+
+    if (-not (Test-Path -LiteralPath $ArchivePath)) { return @{ kind = $script:ArchiveKind; workers = @{} } }
+    if (-not (Test-Path -LiteralPath $ArchivePath -PathType Leaf)) {
+        throw "The archive path $ArchivePath is not a file, so it is not a crew archive."
+    }
+    $raw = $null
+    try {
+        $text = Get-Content -LiteralPath $ArchivePath -Raw -ErrorAction Stop
+        $raw  = $text | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+    } catch {
+        throw "The archive at $ArchivePath could not be read as JSON, so it is not read as empty: $($_.Exception.Message)"
+    }
+    if (-not ($raw -is [hashtable]) -or -not $raw.ContainsKey('kind') -or "$($raw.kind)" -ne $script:ArchiveKind -or
+        -not $raw.ContainsKey('workers') -or -not ($raw.workers -is [hashtable])) {
+        throw ("The file at $ArchivePath is not a crew archive this module wrote - it carries no " +
+               "'$($script:ArchiveKind)' marker - so it is neither read nor written over.")
+    }
+    foreach ($key in $raw.workers.Keys) {
+        $e = $raw.workers[$key]
+        if (-not ($e -is [System.Collections.IDictionary]) -or -not $e.Contains('id') -or -not "$($e['id'])".Trim()) {
+            throw ("The archive at $ArchivePath holds an entry under '$key' that is not a record carrying " +
+                   "its own id, so the archive is neither read nor written over.")
+        }
+    }
+    $raw
+}
+
+# When a record was dispatched, as a UTC DateTimeOffset, or $null where it cannot be read.
+# ConvertFrom-Json hands an ISO stamp back as a DateTime, and a hand-edited one may still be text.
+function Get-CrewDispatchedAt {
+    param($Record)
+    $v = $null
+    if ($Record -is [System.Collections.IDictionary] -and $Record.Contains('dispatched_at')) { $v = $Record['dispatched_at'] }
+    if ($v -is [datetimeoffset]) { return $v.ToUniversalTime() }
+    if ($v -is [datetime]) {
+        if ($v.Kind -eq [DateTimeKind]::Unspecified) { $v = [datetime]::SpecifyKind($v, [DateTimeKind]::Utc) }
+        return ([datetimeoffset]$v).ToUniversalTime()
+    }
+    $parsed = [datetimeoffset]::MinValue
+    if ("$v".Trim() -and [datetimeoffset]::TryParse("$v", [Globalization.CultureInfo]::InvariantCulture,
+                                                   [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$parsed)) {
+        return $parsed.ToUniversalTime()
+    }
+    $null
+}
+
+# The liveness read, taken from the caller or from herdr, and refused when it cannot be acted on.
+# Returns the set of herdr agent names that are live.
+function Get-CrewLiveNames {
+    param($Liveness, [Parameter(Mandatory)][string]$Action)
+
+    if ($null -eq $Liveness) { $Liveness = Get-HerdrLiveness }
+    $state = "$($Liveness.state)"
+    if ($state -notin @('live', 'none')) {
+        $why = if ($Liveness.PSObject.Properties['evidence'] -and "$($Liveness.evidence)") { "$($Liveness.evidence)" } else { "it read '$state'" }
+        throw "Whether any worker is live could not be read, so $Action - $why"
+    }
+    $names = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($a in @($Liveness.workers)) {
+        if ($null -ne $a -and $a.PSObject.Properties['name'] -and "$($a.name)") { $null = $names.Add("$($a.name)") }
+    }
+    , $names
+}
+
+# Whether one worker id is among the live herdr names. An id herdr can never have known - one with
+# no letter in it - is not live.
+function Test-CrewIdLive {
+    param([string]$WorkerId, $LiveNames)
+    $name = $null
+    try { $name = ConvertTo-HerdrAgentName -Name $WorkerId } catch { $name = $null }
+    [bool]($name -and $LiveNames.Contains($name))
+}
+
+# Every stale record, by the header's rule, each with its evidence and its class:
+#
+#   .id .ticket .repo .stage   from the record
+#   .dispatchedAt .ageDays     when it was dispatched, in UTC, and how many whole days ago
+#   .tornDown                  a cleanup is recorded on it
+#   .checkout                  it ran in the project's own checkout
+#   .worktree                  the copy path the record names
+#   .copyOnDisk                $true or $false; $null for a checkout worker or a path that cannot
+#                              be tested, neither of which says anything about a copy
+#   .hasReport                 data\<id>\report.md is on disk
+#   .waitingOn                 the hold key it last parked on, or ''
+#   .class .why                auto or ask, and the evidence that decided it
+#
+# Throws, naming the read, when liveness is unknown - never an empty list standing in for "could
+# not tell". Read-only: it writes nothing anywhere.
+function Get-CrewStale {
+    [CmdletBinding()]
+    param(
+        [string]$StatePath = (Join-Path (Get-KingshandHome) 'state' 'crew.json'),
+        [string]$DataPath  = (Join-Path (Get-KingshandHome) 'data'),
+        # A Get-HerdrLiveness answer, for a caller that has one already. Left off, herdr is read.
+        $Liveness = $null
+    )
+
+    $live  = Get-CrewLiveNames -Liveness $Liveness -Action 'no record is called stale'
+    $state = Import-CrewState -Path $StatePath
+    $now   = [datetimeoffset]::UtcNow
+    $out   = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($id in @($state.workers.Keys | Sort-Object)) {
+        $rec = $state.workers[$id]
+        if (-not ($rec -is [System.Collections.IDictionary])) { continue }
+        $stage = if ($rec.Contains('stage')) { "$($rec['stage'])" } else { '' }
+        if (Test-CrewStageOver -Stage $stage) { continue }
+        if (Test-CrewIdLive -WorkerId $id -LiveNames $live) { continue }
+        $at = Get-CrewDispatchedAt -Record $rec
+        if ($null -eq $at) { continue }
+        $age = ($now - $at).TotalDays
+        if ($age -le $script:StaleAfterDays) { continue }
+
+        $field    = { param($k) if ($rec.Contains($k) -and $null -ne $rec[$k]) { "$($rec[$k])" } else { '' } }
+        $tornDown = [bool](& $field 'torn_down_at')
+        $checkout = (& $field 'checkout') -eq 'True'
+        $worktree = & $field 'worktree'
+        $waiting  = & $field 'waiting_on'
+        $onDisk   = $null
+        if (-not $checkout -and $worktree) {
+            try { $onDisk = [bool](Test-Path -LiteralPath $worktree) } catch { $onDisk = $null }
+        }
+        $hasReport = $false
+        try { $hasReport = [bool](Test-Path -LiteralPath (Join-Path (Join-Path $DataPath $id) 'report.md') -PathType Leaf) } catch { }
+
+        $class = 'ask'
+        $why = if ($waiting) { "parked on decision $waiting - read its hold in the queue first" }
+               elseif ($tornDown) { $class = 'auto'; 'cleanup recorded' }
+               elseif ($onDisk -eq $false) { $class = 'auto'; 'copy already gone from disk' }
+               elseif ($checkout) { 'checkout worker with no cleanup recorded' }
+               elseif ($null -eq $onDisk) { 'copy path could not be read' }
+               else { 'copy still on disk' }
+
+        $out.Add([pscustomobject]@{
+            id           = $id
+            ticket       = & $field 'ticket'
+            repo         = & $field 'repo'
+            stage        = $stage
+            dispatchedAt = $at.ToString('o')
+            ageDays      = [int][Math]::Floor($age)
+            tornDown     = $tornDown
+            checkout     = $checkout
+            worktree     = $worktree
+            copyOnDisk   = $onDisk
+            hasReport    = $hasReport
+            waitingOn    = $waiting
+            class        = $class
+            why          = $why
+        })
+    }
+    return , $out
+}
+
+# Writes JSON to a file through a temporary sibling and a rename, so a write that dies part way
+# leaves the old file whole rather than half of a new one.
+function Write-CrewJsonFile {
+    param([Parameter(Mandatory)]$Value, [Parameter(Mandatory)][string]$Path)
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $tmp = "$Path.tmp-$([guid]::NewGuid().ToString('n'))"
+    try {
+        $Value | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $tmp -Encoding utf8 -ErrorAction Stop
+        Move-Item -LiteralPath $tmp -Destination $Path -Force -ErrorAction Stop
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# Moves one record out of crew.json into the archive, with -Reason and the time it moved. The
+# header owns when, and every refusal throws naming its cause with both files left as they were.
+#
+#   .id .archivedAt .reason .archivePath .key
+function Move-CrewToArchive {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$WorkerId,
+        [Parameter(Mandatory)][string]$Reason,
+        [string]$StatePath = (Join-Path (Get-KingshandHome) 'state' 'crew.json'),
+        # Left off, the archive beside -StatePath, which is the one the readers find.
+        [string]$ArchivePath = '',
+        # The data\ directory Get-CrewStale reads for its evidence when deciding the id is stale.
+        [string]$DataPath    = (Join-Path (Get-KingshandHome) 'data'),
+        # A Get-HerdrLiveness answer, for a caller that has one already. Left off, herdr is read.
+        $Liveness = $null
+    )
+
+    if (-not $Reason.Trim()) { throw 'A move needs a reason - say why this record is being archived.' }
+    if (-not $ArchivePath) { $ArchivePath = Get-CrewArchivePath -StatePath $StatePath }
+    if (Test-SamePath $ArchivePath $StatePath) {
+        throw "The archive path is crew.json itself ($StatePath), so nothing was moved."
+    }
+    if (-not (Test-Path -LiteralPath $StatePath -PathType Leaf)) {
+        throw "There is no crew.json at $StatePath, so there is no record to move."
+    }
+
+    $archive = Import-CrewArchive -ArchivePath $ArchivePath
+    $state = Import-CrewState -Path $StatePath
+    if (-not $state.workers.ContainsKey($WorkerId)) { throw "Worker '$WorkerId' is not in $StatePath, so there is nothing to move." }
+    $dispatchedAt = Get-CrewDispatchedAt -Record $state.workers[$WorkerId]
+    if ($null -ne $dispatchedAt) {
+        foreach ($e in $archive.workers.Values) {
+            if ("$($e['id'])" -cne $WorkerId) { continue }
+            $eAt = Get-CrewDispatchedAt -Record $e
+            if ($null -ne $eAt -and $eAt -eq $dispatchedAt) {
+                throw ("Worker '$WorkerId' dispatched at $($dispatchedAt.ToString('o')) is already in the archive at " +
+                       "$ArchivePath - an earlier move stopped after writing the archive. Nothing was moved.")
+            }
+        }
+    }
+
+    if ($null -eq $Liveness) { $Liveness = Get-HerdrLiveness }
+    $live = Get-CrewLiveNames -Liveness $Liveness -Action "worker '$WorkerId' was not moved"
+    if (Test-CrewIdLive -WorkerId $WorkerId -LiveNames $live) {
+        throw "Worker '$WorkerId' reads live in herdr, so it is not archived. A live worker is never moved."
+    }
+    $stale = Get-CrewStale -StatePath $StatePath -DataPath $DataPath -Liveness $Liveness
+    if (-not @($stale | Where-Object { $_.id -ceq $WorkerId })) {
+        throw ("Worker '$WorkerId' is not stale by Get-CrewStale - unfinished, not live and over a week old - " +
+               "so it is not archived. Nothing was moved.")
+    }
+
+    $at  = (Get-Date).ToUniversalTime().ToString('o')
+    $key = "$WorkerId@$at"
+    if ($archive.workers.ContainsKey($key)) {
+        throw "The archive at $ArchivePath already holds an entry under '$key', so nothing was moved."
+    }
+    $rec = $state.workers[$WorkerId]
+    $rec.id             = $WorkerId
+    $rec.archived_at    = $at
+    $rec.archive_reason = $Reason.Trim()
+    $archive.workers[$key] = $rec
+    # The archive first: a move that stops here leaves the record in both files, never in neither.
+    Write-CrewJsonFile -Value $archive -Path $ArchivePath
+    $state.workers.Remove($WorkerId)
+    Write-CrewJsonFile -Value $state -Path $StatePath
+
+    [pscustomobject]@{ id = $WorkerId; archivedAt = $at; reason = $Reason.Trim(); archivePath = $ArchivePath; key = $key }
+}
+
 Export-ModuleMember -Function New-CrewState, Add-CrewWorker, Set-CrewStage, Test-CrewStageOver, Set-CrewWaitingOn,
                               Get-CrewWorker, Get-CrewByStage, Save-CrewState, Import-CrewState,
-                              Add-CrewItem, Get-CrewItems, Set-CrewRelaunch, Set-CrewTornDown
+                              Add-CrewItem, Get-CrewItems, Set-CrewRelaunch, Set-CrewTornDown,
+                              Get-CrewStale, Move-CrewToArchive, Get-CrewArchivePath, Import-CrewArchive

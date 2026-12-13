@@ -453,3 +453,96 @@ Describe 'a session worker is one worker with its list of items' {
         @($s.crew.workers).Count | Should -Be 2
     }
 }
+
+# Records moved to the archive as stale - Crew.psm1's header owns that - are rows only when asked,
+# but their briefs were dispatched, so they never come back as un-dispatched work.
+Describe 'the archive in the snapshot' {
+    BeforeAll {
+        function New-ArchivedFixture {
+            param([Parameter(Mandatory)][string]$Name, [string]$ArchiveText)
+            $f = New-Fixture $Name
+            @{ workers = @{ 'live-one' = @{ ticket = 'live-one'; kind = 'adhoc'; repo = 'acme-web'; stage = 'gating' } } } |
+                ConvertTo-Json -Depth 8 | Set-Content -Path $f.State -Encoding utf8
+            $archive = Join-Path (Split-Path $f.State) 'crew-archive.json'
+            if ($PSBoundParameters.ContainsKey('ArchiveText')) {
+                Set-Content -Path $archive -Value $ArchiveText -Encoding utf8
+            } else {
+                @{ kind = 'kingshand-crew-archive'; workers = @{
+                    'old-one@2026-01-01T00:00:00Z' = @{ id = 'old-one'; ticket = 'T-0900'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'
+                                   archived_at = '2026-01-01T00:00:00Z'; archive_reason = 'copy gone' } } } |
+                    ConvertTo-Json -Depth 8 | Set-Content -Path $archive -Encoding utf8
+            }
+            New-WorkDirectory -Fixture $f -Id 'T-0900' -WithBrief | Out-Null
+            New-WorkDirectory -Fixture $f -Id 'old-one' -WithBrief | Out-Null
+            $f
+        }
+    }
+
+    It 'lists no archived record without -IncludeArchive, and none of its briefs as un-dispatched' {
+        $s = Get-Snapshot (New-ArchivedFixture 'archive-default')
+        @($s.crew.workers.id) | Should -Be @('live-one')
+        $s.crew.workers[0].archived | Should -BeFalse
+        $s.data.undispatchedCount | Should -Be 0 -Because 'an archived worker''s brief was dispatched'
+    }
+
+    It 'lists archived records as rows marked archived with -IncludeArchive' {
+        $f = New-ArchivedFixture 'archive-included'
+        $s = & $script:SnapshotScript -RegistryPath $f.Registry -DataPath $f.Data -StatePath $f.State -IncludeArchive
+        @($s.crew.workers | Sort-Object id | ForEach-Object id) | Should -Be @('live-one', 'old-one')
+        ($s.crew.workers | Where-Object id -eq 'old-one').archived | Should -BeTrue
+        ($s.crew.workers | Where-Object id -eq 'old-one').ticket   | Should -Be 'T-0900'
+    }
+
+    It 'does not list a brief for an item an archived session worker carried as un-dispatched' {
+        $f = New-ArchivedFixture 'archive-session'
+        $archive = Join-Path (Split-Path $f.State) 'crew-archive.json'
+        @{ kind = 'kingshand-crew-archive'; workers = @{
+            'acme-session@2026-01-01T00:00:00Z' = @{ id = 'acme-session'; ticket = 'T-0901'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'; session = $true
+                                items = @(@{ id = 'T-0901'; kind = 'ticket' }, @{ id = 'T-0902'; kind = 'ticket' }) } } } |
+            ConvertTo-Json -Depth 8 | Set-Content -Path $archive -Encoding utf8
+        New-WorkDirectory -Fixture $f -Id 'T-0902' -WithBrief | Out-Null
+        @((Get-Snapshot $f).data.undispatched.id) | Should -Not -Contain 'T-0902'
+    }
+
+    It 'lists both entries of an id archived twice, and neither brief as un-dispatched' {
+        $f = New-ArchivedFixture 'archive-twice'
+        $archive = Join-Path (Split-Path $f.State) 'crew-archive.json'
+        @{ kind = 'kingshand-crew-archive'; workers = @{
+            'T-1001@2026-01-01T00:00:00Z' = @{ id = 'T-1001'; ticket = 'T-1001'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'
+                                              archived_at = '2026-01-01T00:00:00Z'; archive_reason = 'first' }
+            'T-1001@2026-02-01T00:00:00Z' = @{ id = 'T-1001'; ticket = 'T-1001'; kind = 'ticket'; repo = 'acme-web'; stage = 'dispatched'
+                                              archived_at = '2026-02-01T00:00:00Z'; archive_reason = 'second' } } } |
+            ConvertTo-Json -Depth 8 | Set-Content -Path $archive -Encoding utf8
+        New-WorkDirectory -Fixture $f -Id 'T-1001' -WithBrief | Out-Null
+        $s = & $script:SnapshotScript -RegistryPath $f.Registry -DataPath $f.Data -StatePath $f.State -IncludeArchive
+        $rows = @($s.crew.workers | Where-Object id -eq 'T-1001')
+        $rows.Count | Should -Be 2
+        @($rows | ForEach-Object stage | Sort-Object) | Should -Be @('dispatched', 'ready')
+        @($rows | Where-Object { -not $_.archived }).Count | Should -Be 0
+        @($s.data.undispatched.id) | Should -Not -Contain 'T-1001'
+    }
+
+    It 'never lends an archived row the liveness of a worker sharing its id' {
+        $f = New-ArchivedFixture 'archive-reused'
+        $archive = Join-Path (Split-Path $f.State) 'crew-archive.json'
+        @{ kind = 'kingshand-crew-archive'; workers = @{
+            'live-one@2026-01-01T00:00:00Z' = @{ id = 'live-one'; ticket = 'live-one'; kind = 'adhoc'; repo = 'acme-web'; stage = 'ready'
+                                                archived_at = '2026-01-01T00:00:00Z'; archive_reason = 'copy gone' } } } |
+            ConvertTo-Json -Depth 8 | Set-Content -Path $archive -Encoding utf8
+        $s = & $script:SnapshotScript -RegistryPath $f.Registry -DataPath $f.Data -StatePath $f.State -IncludeArchive
+        $current  = @($s.crew.workers | Where-Object { $_.id -eq 'live-one' -and -not $_.archived })
+        $archived = @($s.crew.workers | Where-Object { $_.id -eq 'live-one' -and $_.archived })
+        $current.Count  | Should -Be 1
+        $current[0].stage | Should -Be 'gating'
+        $archived.Count | Should -Be 1
+        $archived[0].live        | Should -BeExactly $false
+        $archived[0].agentState  | Should -Be ''
+        $archived[0].agentStatus | Should -Be ''
+    }
+
+    It 'says an archive it cannot read is unreadable, and still returns the rest' {
+        $s = Get-Snapshot (New-ArchivedFixture 'archive-broken' -ArchiveText '{"x":1}')
+        @($s.crew.workers.id) | Should -Be @('live-one')
+        @($s.diagnostics | Where-Object { $_ -like '`[archive`]*not a crew archive*' }).Count | Should -Be 1
+    }
+}

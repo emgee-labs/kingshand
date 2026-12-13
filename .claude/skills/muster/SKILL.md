@@ -2946,7 +2946,8 @@ for the pid, for `--force`, or for a delete underneath git.
 
 What earlier cleanups left behind is counted in one line of the session-start digest, and
 `Invoke-WorkerSweep` from the same module clears it by the same rules. The Hand runs it; nothing
-runs it on its own.
+runs it on its own. A record left unfinished and not live for over a week is counted on its own
+digest line instead - `bin\Crew.psm1`'s header owns which records those are and which move unasked.
 
 ## Step 9 - Report
 

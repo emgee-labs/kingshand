@@ -1507,6 +1507,18 @@ Describe 'teardown is one command whose header owns the order, and never kills' 
             -Phrase 'The Hand runs it; nothing runs it on its own.'
     }
 
+    # The stale-record rule is owned by bin\Crew.psm1's header; the skill and CLAUDE.md each carry
+    # one pointer to it, and the archive is listed among what the Hand owns.
+    It 'points at the stale-record rule rather than restating it, and lists the archive as owned' {
+        Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `
+            -Phrase ('A record left unfinished and not live for over a week is counted on its own digest ' +
+                     'line instead - `bin\Crew.psm1`''s header owns which records those are and which move unasked.')
+        Assert-Phrase -Text (Get-DocText (Join-Path $script:Root 'CLAUDE.md')) -Where 'CLAUDE.md What you own' `
+            -Phrase ('`state\crew-archive.json` - stale worker records moved out of `crew.json`, never ' +
+                     'deleted. Written only by `Move-CrewToArchive`; `bin\Crew.psm1`''s header owns what is ' +
+                     'stale and what moves unasked.')
+    }
+
     It 'records the pane id at dispatch, so cleanup can close it after an exit' {
         Assert-Phrase -Text (Get-Content -Path $script:MusterMd -Raw) -Where 'muster Step 4' `
             -Phrase '-PaneId $r.paneId'
@@ -6393,7 +6405,8 @@ Describe 'the skills are project-local and nothing reaches into the user profile
 # belongs to the predecessor and to nothing here. Prose drifts, and the only thing that catches it
 # is a test that reads the prose.
 #
-# The identifiers are exempt on purpose: crew.json, Crew.psm1 and Get-CrewStatus.ps1 are code, and
+# The identifiers are exempt on purpose: crew.json, crew-archive.json, Crew.psm1 and
+# Get-CrewStatus.ps1 are code, and
 # CLAUDE.md's translation table already forbids naming a script at the user. Renaming them is a
 # separate decision with a large blast radius, and it is not what leaked.
 # ---------------------------------------------------------------------------------------------
@@ -6416,7 +6429,7 @@ Describe 'no predecessor vocabulary survives in prose the user can see' {
             foreach ($line in (Get-Content -LiteralPath $file.FullName)) {
                 $n++
                 # Strip the identifiers first, then look for the bare word.
-                $stripped = $line -replace 'crew\.json|Crew\.psm1|Get-CrewStatus(\.ps1)?|Test-CrewPrereqs(\.ps1)?|(New|Add|Set|Get|Save|Import)-Crew\w*', ''
+                $stripped = $line -replace 'crew\.json|crew-archive\.json|Crew\.psm1|Get-CrewStatus(\.ps1)?|Test-CrewPrereqs(\.ps1)?|(New|Add|Set|Get|Save|Import)-Crew\w*', ''
                 if ($stripped -match '(?i)\bcrew\b') { "$($file.Name):${n}: $($line.Trim())" }
             }
         }

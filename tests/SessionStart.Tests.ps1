@@ -2075,3 +2075,116 @@ Describe 'the leftovers line' {
         (Get-Digest $f) | Should -Not -Match '([1-9]\d*|unreadable) leftover copies|leftover copies unreadable'
     }
 }
+
+# Stale worker records - Crew.psm1's header owns the rule - are counted on their own line and leave
+# the live-or-not-finished list. herdr is a stand-in on PATH here, so liveness is decided by the
+# case rather than by whatever this machine is running.
+Describe 'stale worker records get a line of their own' {
+    BeforeAll {
+        Import-Module (Join-Path $PSScriptRoot 'TestExecutable.psm1') -Force
+
+        # A herdr that answers every call with one fixed text and exit code.
+        function New-HerdrStandIn {
+            param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Answer, [int]$Exit = 0)
+            $dir = Join-Path $TestDrive "herdr-$Name"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $file = Join-Path $dir 'answer.txt'
+            Set-Content -LiteralPath $file -Value $Answer -Encoding utf8
+            $null = New-TestExecutable -Path (Join-Path $dir 'herdr') `
+                -Cmd @("type `"$file`"", "exit /b $Exit") -Sh @("cat '$file'", "exit $Exit")
+            $dir
+        }
+
+        function Get-DigestWithHerdr {
+            param([Parameter(Mandatory)]$Fixture, [Parameter(Mandatory)][string]$HerdrDir)
+            $saved = $env:PATH
+            try {
+                $env:PATH = $HerdrDir + [IO.Path]::PathSeparator + $env:PATH
+                Get-Digest $Fixture
+            } finally { $env:PATH = $saved }
+        }
+
+        function New-StaleFixture {
+            param([Parameter(Mandatory)][string]$Name)
+            $f = New-Fixture $Name
+            $old = (Get-Date).ToUniversalTime().AddDays(-30).ToString('o')
+            $new = (Get-Date).ToUniversalTime().AddDays(-1).ToString('o')
+            $w = @{
+                'gone-and-old'   = @{ ticket = 'gone-and-old'; kind = 'adhoc'; repo = 'acme-web'; stage = 'dispatched'
+                                      dispatched_at = $old; worktree = (Join-Path $f.Root 'no-such-copy') }
+                'parked-and-old' = @{ ticket = 'parked-and-old'; kind = 'adhoc'; repo = 'acme-web'; stage = 'ready'
+                                      dispatched_at = $old; worktree = (Join-Path $f.Root 'no-such-copy')
+                                      waiting_on = 'acme-a-decision' }
+                'still-recent'   = @{ ticket = 'still-recent'; kind = 'adhoc'; repo = 'acme-web'; stage = 'gating'
+                                      dispatched_at = $new; worktree = (Join-Path $f.Root 'no-such-copy') }
+                'long-landed'    = @{ ticket = 'long-landed'; kind = 'adhoc'; repo = 'acme-web'; stage = 'landed'
+                                      dispatched_at = $old }
+            }
+            @{ workers = $w } | ConvertTo-Json -Depth 10 | Set-Content -Path $f.State -Encoding utf8
+            $f
+        }
+
+        $script:Stopped = New-HerdrStandIn 'stopped' '{"server":{"running":false,"status":"stopped"}}'
+        $script:Broken  = New-HerdrStandIn 'broken' 'something herdr would never print' -Exit 3
+    }
+
+    It 'counts stale records on their own line, by class, and takes them out of the list' {
+        $text = Get-DigestWithHerdr (New-StaleFixture 'stale-readable') $script:Stopped
+        $text.Contains('Workers: 4 recorded - 1 live or not finished, 2 stale, 1 landed') | Should -BeTrue
+        $text.Contains('STALE-WORKERS: 2 not live and over a week old - 1 auto, 1 ask. ' +
+                       'Get-CrewStale lists them, Move-CrewToArchive moves one.') | Should -BeTrue
+        $text.Contains('- still-recent') | Should -BeTrue
+        $text.Contains('- gone-and-old') | Should -BeFalse -Because 'a stale record is counted, not named'
+        $text.Contains('- parked-and-old') | Should -BeFalse
+        $text | Should -Not -Match '(?m)^\s*STALE: ' -Because 'the index line keeps its own name'
+    }
+
+    It 'prints no stale line where nothing is stale' {
+        $f = New-Fixture 'stale-none'
+        $new = (Get-Date).ToUniversalTime().AddDays(-1).ToString('o')
+        @{ workers = @{ 'fresh' = @{ ticket = 'fresh'; kind = 'adhoc'; repo = 'acme-web'; stage = 'gating'; dispatched_at = $new } } } |
+            ConvertTo-Json -Depth 10 | Set-Content -Path $f.State -Encoding utf8
+        $text = Get-DigestWithHerdr $f $script:Stopped
+        $text.Contains('STALE-WORKERS') | Should -BeFalse
+        $text.Contains('- fresh') | Should -BeTrue
+    }
+
+    It 'says the stale count is unreadable and sets nothing aside when liveness cannot be read' {
+        $text = Get-DigestWithHerdr (New-StaleFixture 'stale-unknown') $script:Broken
+        $text.Contains('STALE-WORKERS: unreadable (liveness unknown) - none set aside; Get-CrewStale says why.') | Should -BeTrue
+        $text.Contains('- gone-and-old') | Should -BeTrue -Because 'an unknown read hides nobody'
+        $text.Contains('- parked-and-old') | Should -BeTrue
+        $text.Contains(' stale, ') | Should -BeFalse
+        $text.Contains('STALE-COPIES') | Should -BeFalse -Because 'one failure is said once'
+    }
+
+    It 'says the stale copies are unreadable when only they could not be read' {
+        $f = New-StaleFixture 'stale-copies-unreadable'
+        Set-Content -LiteralPath (Join-Path (Split-Path $f.State) 'crew-archive.json') -Value '{"x":1}' -Encoding utf8
+        $text = Get-DigestWithHerdr $f $script:Stopped
+        $line = @($text -split "`r?`n" | Where-Object {
+            $_ -like '  STALE-COPIES: unreadable - the stale records could not be read: The file at *' })
+        $line.Count | Should -Be 1
+        $line[0].Length | Should -BeLessOrEqual 160 -Because 'the full reason is the function''s to give, not the digest''s'
+        $text.Contains('STALE-WORKERS: 2 not live') | Should -BeTrue
+    }
+
+    It 'counts the copies stale records still hold, on a line of their own' {
+        $f = New-Fixture 'stale-copies'
+        $repo = Join-Path $f.Root 'acme-web'
+        $null = & git init -q -b main $repo 2>&1
+        $null = & git -C $repo -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init 2>&1
+        $copy = Join-Path $repo '.claude\worktrees\old-copy'
+        $null = & git -C $repo worktree add -q -b worktree-old-copy $copy main 2>&1
+        Add-RegistryEntry -Fixture $f -Line '- acme-web [local-only] - a project' -Path $repo
+        $old = (Get-Date).ToUniversalTime().AddDays(-30).ToString('o')
+        @{ workers = @{ 'old-copy' = @{ ticket = 'old-copy'; kind = 'adhoc'; repo = 'acme-web'; stage = 'ready'
+                                        dispatched_at = $old; worktree = $copy } } } |
+            ConvertTo-Json -Depth 10 | Set-Content -Path $f.State -Encoding utf8
+
+        $text = Get-DigestWithHerdr $f $script:Stopped
+        $text.Contains('STALE-COPIES: 1 held by stale records, never swept. Get-WorkerLeftovers -MeasureSize sizes them.') |
+            Should -BeTrue
+        Test-Path -LiteralPath $copy | Should -BeTrue
+    }
+}

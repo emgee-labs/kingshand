@@ -299,9 +299,9 @@ Describe 'a worker sitting on a prompt reports blocked, whatever herdr calls it'
 
 Describe 'the output shape other code and the skills format on' {
     # Eight properties grew to eleven when a session worker learned to carry several items, and to
-    # twelve when `over` was added. Each new one comes last, so every earlier one keeps its place
-    # and its name.
-    It 'emits exactly the twelve documented properties, the original eight first and unmoved' {
+    # twelve when `over` was added, and to thirteen with `archived`. Each new one comes last, so
+    # every earlier one keeps its place and its name.
+    It 'emits exactly the thirteen documented properties, the original eight first and unmoved' {
         Set-HerdrAgents @(@{ name = 't-1001'; agent_status = 'working'; title = 'Running tests' })
         $state = New-CrewFile -Name 'shape' -Workers @{
             'T-1001' = @{ ticket = 'T-1001'; kind = 'ticket'; repo = 'acme-web'; stage = 'gating' }
@@ -310,7 +310,7 @@ Describe 'the output shape other code and the skills format on' {
         $row = (Get-Status $state)[0]
         @($row.PSObject.Properties.Name) |
             Should -Be @('id', 'ticket', 'repo', 'stage', 'live', 'agentState', 'agentStatus', 'waitingOn',
-                         'session', 'items', 'itemsError', 'over')
+                         'session', 'items', 'itemsError', 'over', 'archived')
         $row.ticket | Should -Be 'T-1001'
         $row.repo   | Should -Be 'acme-web'
         $row.stage  | Should -Be 'gating'
@@ -464,5 +464,88 @@ Describe 'a herdr that cannot answer reports no live workers rather than inventi
         $rows.Count       | Should -Be 1
         $rows[0].live     | Should -BeFalse
         $rows[0].stage    | Should -Be 'implementing' -Because 'intent survives a liveness answer of none'
+    }
+}
+
+# The archive holds records moved out of crew.json as stale - Crew.psm1's header owns that. It is a
+# row source only when asked, and never opened otherwise.
+Describe 'the archive is read only when asked' {
+    BeforeAll {
+        function New-ArchivedFleet {
+            param([Parameter(Mandatory)][string]$Name, [string]$ArchiveText)
+            $dir = Join-Path $TestDrive $Name
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $state = Join-Path $dir 'crew.json'
+            @{ workers = @{ 'T-1001' = @{ ticket = 'T-1001'; kind = 'ticket'; repo = 'acme-web'; stage = 'gating' } } } |
+                ConvertTo-Json -Depth 8 | Set-Content -Path $state -Encoding utf8
+            $archive = Join-Path $dir 'crew-archive.json'
+            if ($PSBoundParameters.ContainsKey('ArchiveText')) {
+                Set-Content -Path $archive -Value $ArchiveText -Encoding utf8
+            } else {
+                @{ kind = 'kingshand-crew-archive'; workers = @{
+                    'T-0900@2026-01-01T00:00:00Z' = @{ id = 'T-0900'; ticket = 'T-0900'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'
+                                  archived_at = '2026-01-01T00:00:00Z'; archive_reason = 'copy gone' } } } |
+                    ConvertTo-Json -Depth 8 | Set-Content -Path $archive -Encoding utf8
+            }
+            $state
+        }
+    }
+
+    It 'lists crew.json alone without -IncludeArchive, each row archived false' {
+        Set-HerdrAgents @()
+        $rows = Get-Status (New-ArchivedFleet 'archive-off')
+        @($rows.id) | Should -Be @('T-1001')
+        $rows[0].archived | Should -BeFalse
+    }
+
+    It 'never opens the archive without -IncludeArchive, so a broken one changes nothing' {
+        Set-HerdrAgents @()
+        $rows = Get-Status (New-ArchivedFleet 'archive-off-broken' -ArchiveText 'not json {')
+        @($rows.id) | Should -Be @('T-1001')
+    }
+
+    It 'adds each archived record as a row marked archived with -IncludeArchive' {
+        Set-HerdrAgents @()
+        $rows = (& $script:StatusScript -StatePath (New-ArchivedFleet 'archive-on') -IncludeArchive).ToArray()
+        @($rows | Sort-Object id | ForEach-Object id) | Should -Be @('T-0900', 'T-1001')
+        ($rows | Where-Object id -eq 'T-0900').archived | Should -BeTrue
+        ($rows | Where-Object id -eq 'T-0900').live     | Should -BeFalse
+        ($rows | Where-Object id -eq 'T-1001').archived | Should -BeFalse
+    }
+
+    It 'never reads an archived row as live, even when a worker with its id is running' {
+        Set-HerdrAgents @(@{ name = 't-1001'; agent_status = 'working'; title = 'on the parser' })
+        $state = New-ArchivedFleet 'archive-reused'
+        @{ kind = 'kingshand-crew-archive'; workers = @{
+            'T-1001@2026-01-01T00:00:00Z' = @{ id = 'T-1001'; ticket = 'T-1001'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'
+                                              archived_at = '2026-01-01T00:00:00Z'; archive_reason = 'copy gone' } } } |
+            ConvertTo-Json -Depth 8 | Set-Content -Path (Join-Path (Split-Path $state) 'crew-archive.json') -Encoding utf8
+        $rows = (& $script:StatusScript -StatePath $state -IncludeArchive).ToArray()
+        $current  = @($rows | Where-Object { $_.id -eq 'T-1001' -and -not $_.archived })
+        $archived = @($rows | Where-Object { $_.id -eq 'T-1001' -and $_.archived })
+        $current.Count  | Should -Be 1
+        $archived.Count | Should -Be 1
+        $current[0].live        | Should -BeTrue
+        $current[0].agentState  | Should -Be 'working'
+        $current[0].agentStatus | Should -Be 'on the parser'
+        $archived[0].live        | Should -BeFalse
+        $archived[0].agentState  | Should -Be ''
+        $archived[0].agentStatus | Should -Be ''
+    }
+
+    It 'makes no herdr call for a fleet that is only archived rows' {
+        Set-HerdrAgents @()
+        $state = New-ArchivedFleet 'archive-only'
+        @{ workers = @{} } | ConvertTo-Json -Depth 8 | Set-Content -Path $state -Encoding utf8
+        $rows = (& $script:StatusScript -StatePath $state -IncludeArchive).ToArray()
+        @($rows.id) | Should -Be @('T-0900')
+        $rows[0].live | Should -BeFalse
+        Get-HerdrCallCount | Should -Be 0
+    }
+
+    It 'throws on an archive it cannot read when asked, rather than listing it as empty' {
+        Set-HerdrAgents @()
+        { & $script:StatusScript -StatePath (New-ArchivedFleet 'archive-on-broken' -ArchiveText '{"x":1}') -IncludeArchive } |
+            Should -Throw '*not a crew archive*'
     }
 }

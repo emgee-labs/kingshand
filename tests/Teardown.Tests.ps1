@@ -1409,6 +1409,104 @@ Describe 'Get-WorkerLeftovers, Format-WorkerLeftovers and Invoke-WorkerSweep' {
         Test-Path -LiteralPath (Join-Path $left '.git') | Should -BeTrue
     }
 
+    # A copy whose record is stale - Crew.psm1's header owns the rule - is counted on its own list
+    # with its size, and the sweep never touches it: removing one is the King's call.
+    Context 'copies held by stale records' {
+        BeforeAll {
+            function Set-RecordAge {
+                param($F, [string]$Id, [double]$Days)
+                $s = Import-CrewState -Path $F.state
+                $s.workers[$Id].dispatched_at = (Get-Date).ToUniversalTime().AddDays(-$Days).ToString('o')
+                Save-CrewState -State $s -Path $F.state
+            }
+        }
+
+        It 'counts a stale record''s copy, sizes it on request, and the sweep leaves it alone' {
+            $old = New-WorkerCopy $script:F 'w-stale' -Stage 'ready' -Push
+            Set-RecordAge $script:F 'w-stale' 20
+            $null = New-WorkerCopy $script:F 'w-fresh' -Stage 'ready' -Push
+
+            $l = Get-WorkerLeftovers @script:Paths
+            @($l.staleCopies | ForEach-Object name) | Should -Be @('w-stale')
+            $l.staleCopies[0].workerId | Should -Be 'w-stale'
+            $l.staleCopies[0].bytes | Should -BeNullOrEmpty -Because 'unmeasured is not zero'
+            $l.staleBytes | Should -BeNullOrEmpty
+            @($l.copies).Count | Should -Be 0 -Because 'the sweep''s own list stays as it was'
+            Format-WorkerLeftovers -Leftovers $l | Should -Be ''
+
+            $sized = Get-WorkerLeftovers @script:Paths -MeasureSize
+            $sized.staleCopies[0].bytes | Should -BeGreaterThan 0
+            $sized.staleBytes | Should -Be $sized.staleCopies[0].bytes
+
+            $r = Invoke-WorkerSweep @script:Paths
+            $r.summary | Should -BeLike '*0 leftover copies removed*'
+            Test-Path -LiteralPath $old | Should -BeTrue
+        }
+
+        # The digest tells the King to run -MeasureSize, and with nothing stale it must answer zero
+        # rather than throw: no copies hold no bytes.
+        It 'sizes no stale copies as zero bytes rather than failing' {
+            $null = New-WorkerCopy $script:F 'w-fresh' -Stage 'ready' -Push
+
+            $l = Get-WorkerLeftovers @script:Paths -MeasureSize
+            @($l.staleCopies).Count | Should -Be 0
+            $l.staleBytes | Should -Be 0
+            $l.staleCopiesError | Should -Be ''
+        }
+
+        It 'counts the copy of a record moved to the archive' {
+            $old = New-WorkerCopy $script:F 'w-archived' -Stage 'dispatched' -Push
+            Set-RecordAge $script:F 'w-archived' 20
+            $null = Move-CrewToArchive -WorkerId 'w-archived' -Reason 'test' -StatePath $script:F.state `
+                -Liveness ([pscustomobject]@{ state = 'none'; workers = @(); read = ''; evidence = '' })
+
+            $l = Get-WorkerLeftovers @script:Paths
+            @($l.staleCopies | ForEach-Object path) | Should -Be @($old)
+            @($l.staleCopies | ForEach-Object workerId) | Should -Be @('w-archived') -Because 'the worker id, not the archive key'
+        }
+
+        It 'does not count a stale record''s copy that unfinished live work still points at' {
+            $old = New-WorkerCopy $script:F 'w-shared' -Stage 'ready' -Push
+            Set-RecordAge $script:F 'w-shared' 20
+            $s = Import-CrewState -Path $script:F.state
+            Add-CrewWorker -State $s -WorkerId 'w-relaunch' -Ticket 'w-shared' -Kind 'adhoc' -Repo 'acme-api' `
+                           -Worktree $old -Branch 'worktree-w-shared' -Brief 'b'
+            Save-CrewState -State $s -Path $script:F.state
+
+            @((Get-WorkerLeftovers @script:Paths).staleCopies).Count | Should -Be 0
+        }
+
+        It 'says the stale copies are unreadable, never none, when liveness cannot be read' {
+            $null = New-WorkerCopy $script:F 'w-stale' -Stage 'ready' -Push
+            Set-RecordAge $script:F 'w-stale' 20
+            $script:Herdr.fail = 'agent list failed in the fake'
+
+            $l = Get-WorkerLeftovers @script:Paths
+            $null -eq $l.staleCopies | Should -BeTrue
+            $l.staleCopiesError | Should -BeLike '*stale records could not be read*agent list failed in the fake*'
+        }
+
+        It 'says the stale copies are unreadable when the archive is not one it can read' {
+            Set-Content -LiteralPath (Join-Path (Split-Path $script:F.state) 'crew-archive.json') -Value '{"x":1}'
+            $l = Get-WorkerLeftovers @script:Paths
+            $null -eq $l.staleCopies | Should -BeTrue
+            $l.staleCopiesError | Should -BeLike '*not a crew archive*'
+            @($l.problems).Count | Should -Be 0 -Because 'the existing counts read exactly as before'
+        }
+
+        It 'says the size is unread, never a partial sum, when one copy cannot be walked' {
+            $null = New-WorkerCopy $script:F 'w-stale' -Stage 'ready' -Push
+            Set-RecordAge $script:F 'w-stale' 20
+            Mock -ModuleName Teardown Get-ChildItem { Microsoft.PowerShell.Management\Get-ChildItem @PesterBoundParameters }
+            Mock -ModuleName Teardown Get-ChildItem { throw 'access denied from the fake' } -ParameterFilter { $Recurse }
+
+            $l = Get-WorkerLeftovers @script:Paths -MeasureSize
+            @($l.staleCopies).Count | Should -Be 1
+            $l.staleCopies[0].bytes | Should -BeNullOrEmpty
+            $l.staleBytes | Should -BeNullOrEmpty
+        }
+    }
+
     # The Hand calls all three with no paths, so the defaults - the installation root's own
     # state\crew.json, data\projects.md and data\ - are the route every real call takes.
     It 'reads the installation''s own files when no path is passed' {

@@ -891,12 +891,28 @@ function Remove-OneWorkerCopy {
 #                     worker recorded landed, failed or reported - each with .path, .name,
 #                     .workerId, .reason
 #   .problems         every read that failed, in words
+#   .staleCopies      copies git still lists that a stale or archived record points at and no
+#                     unfinished, not-stale record does - each with .path, .name, .workerId and
+#                     .bytes. Crew.psm1's header owns what stale means. $null where the stale
+#                     records, the archive or the copies could not be read.
+#   .staleCopiesError why .staleCopies is $null, or ''
+#   .staleBytes       their total size, or $null where it was not measured or any one size could
+#                     not be read - never a partial sum standing in for the whole
+#
+# THE STALE COPIES ARE COUNTED AND NEVER CLEARED HERE. They are not in .copies, so Invoke-WorkerSweep
+# never sees them: removing one is a separate decision the King makes from a list. Their failed
+# reads stay out of .problems, so every existing count and line reads exactly as it did.
+#
+# -MeasureSize walks each stale copy to size it. It is off by default because the walk is slow -
+# tens of gigabytes took longer than the session-start hook is allowed - so the digest counts them
+# and the Hand passes it when the King wants the size; .bytes is $null on every copy without it.
 function Get-WorkerLeftovers {
     [CmdletBinding()]
     param(
         [string]$RegistryPath = (Get-TeardownDefaultPath 'data\projects.md'),
         [string]$StatePath    = (Get-TeardownDefaultPath 'state\crew.json'),
-        [string]$DataPath     = (Get-TeardownDefaultPath 'data')
+        [string]$DataPath     = (Get-TeardownDefaultPath 'data'),
+        [switch]$MeasureSize
     )
 
     $problems = [System.Collections.Generic.List[string]]::new()
@@ -914,6 +930,40 @@ function Get-WorkerLeftovers {
     $copies = [System.Collections.Generic.List[object]]::new()
     $roots  = [System.Collections.Generic.List[string]]::new()
     $copiesOk = ($null -ne $state) -and ($problems.Count -eq 0)
+
+    # The copy paths stale or archived records point at, and the ones an unfinished record that is
+    # not stale still points at - a copy shared with live work is never a stale copy.
+    $pathComparer = [System.StringComparer]::FromComparison((Get-PathComparison))
+    $staleCopies = [System.Collections.Generic.List[object]]::new()
+    $staleError  = ''
+    $stalePaths  = [System.Collections.Generic.Dictionary[string, string]]::new($pathComparer)
+    $activePaths = [System.Collections.Generic.HashSet[string]]::new($pathComparer)
+    if ($copiesOk) {
+        try {
+            $staleIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            # Liveness read here, through the same reader cleanup decides on, and handed over.
+            $stale = Get-CrewStale -StatePath $StatePath -DataPath $DataPath -Liveness (Get-HerdrLiveness)
+            foreach ($s in $stale) {
+                $null = $staleIds.Add($s.id)
+                if (-not $s.checkout -and $s.worktree) { $stalePaths[(ConvertTo-TeardownPath $s.worktree)] = $s.id }
+            }
+            $archive = Import-CrewArchive -ArchivePath (Get-CrewArchivePath -StatePath $StatePath)
+            foreach ($a in $archive.workers.Values) {
+                if ((Get-TeardownField $a 'checkout') -eq $true) { continue }
+                $wt = "$(Get-TeardownField $a 'worktree')"
+                if ($wt) { $k = ConvertTo-TeardownPath $wt; if (-not $stalePaths.ContainsKey($k)) { $stalePaths[$k] = "$(Get-TeardownField $a 'id')" } }
+            }
+            foreach ($wid in $state.workers.Keys) {
+                $w = $state.workers[$wid]
+                if ($staleIds.Contains($wid) -or (Test-CrewStageOver -Stage "$(Get-TeardownField $w 'stage')")) { continue }
+                $wt = "$(Get-TeardownField $w 'worktree')"
+                if ($wt) { $null = $activePaths.Add((ConvertTo-TeardownPath $wt)) }
+            }
+        } catch {
+            $staleError = "the stale records could not be read: $($_.Exception.Message)"
+        }
+    }
+
     if ($copiesOk) {
         foreach ($p in $projects) {
             $path = "$(Get-TeardownField $p 'path')"
@@ -934,8 +984,34 @@ function Get-WorkerLeftovers {
                 if ($wid -and (Test-CrewStageOver -Stage "$($state.workers[$wid].stage)") -and
                     (Get-TeardownField $state.workers[$wid] 'checkout') -ne $true) {
                     $copies.Add([pscustomobject]@{ path = $full; name = $d.Name; workerId = $wid; reason = "its worker is recorded $($state.workers[$wid].stage)" })
+                    continue
+                }
+                if (-not $staleError -and $stalePaths.ContainsKey($full) -and -not $activePaths.Contains($full)) {
+                    $bytes = $null
+                    if ($MeasureSize) {
+                        try {
+                            $bytes = [long](Get-ChildItem -LiteralPath $full -Recurse -File -Force -ErrorAction Stop |
+                                            Measure-Object -Property Length -Sum).Sum
+                        } catch { $bytes = $null }
+                    }
+                    $staleCopies.Add([pscustomobject]@{ path = $full; name = $d.Name; workerId = $stalePaths[$full]; bytes = $bytes })
                 }
             }
+        }
+    }
+
+    # Unreadable as a whole where anything under it was: a list with a copy missing would be read as
+    # every stale copy there is.
+    $staleList = $null; $staleBytes = $null
+    if (-not $copiesOk) {
+        if (-not $staleError) { $staleError = 'the copies could not be read - see .problems' }
+    } elseif (-not $staleError) {
+        $staleList = [object[]]$staleCopies.ToArray()
+        # No stale copies at all sums to 0: Measure-Object over nothing hands back no Sum to read.
+        if ($MeasureSize -and $staleList.Count -eq 0) {
+            $staleBytes = [long]0
+        } elseif ($MeasureSize -and @($staleList | Where-Object { $null -eq $_.bytes }).Count -eq 0) {
+            $staleBytes = [long](($staleList | Measure-Object -Property bytes -Sum).Sum)
         }
     }
 
@@ -984,6 +1060,9 @@ function Get-WorkerLeftovers {
         emptyWorkspaces = $emptyWorkspaces
         copies          = $copyList
         problems        = @($problems.ToArray())
+        staleCopies     = $staleList
+        staleCopiesError = $staleError
+        staleBytes      = $staleBytes
     }
 }
 
