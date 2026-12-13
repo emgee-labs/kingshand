@@ -22,7 +22,8 @@ Set-StrictMode -Version Latest
 # process environment is the only place a login can be - and a not-found says how to put it there.
 
 # Nested import, WITHOUT -Force - `statute`'s style rules own why. Paths.psm1 says which system
-# this is.
+# this is. A copy staged beside a brief has it beside it too: Dispatch-Worker.ps1 stages the two
+# together.
 Import-Module (Join-Path $PSScriptRoot 'Paths.psm1')
 
 # The minimum for a verification to produce evidence at all: reach a tab, go somewhere, read the

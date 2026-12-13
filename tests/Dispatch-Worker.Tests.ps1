@@ -2919,6 +2919,8 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
                 -BriefPath $f.BriefPath -DataPath $f.DataPath -ReadPath $script:ProcedureFile
             $r.id | Should -Be 'T-8030'
             Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first\SKILL.md') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first\Paths.psm1') |
+                Should -BeFalse -Because 'only a staged browser module brings its import along'
         }
 
         # A brief quoting muster's template quotes the browser section too, fence and all. That is
@@ -3005,6 +3007,77 @@ Describe 'Dispatch-Worker - the worktree it creates and the id it chooses' {
             Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first\SKILL.md') | Should -BeTrue
             Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first\BrowserVerify.psm1') |
                 Should -BeTrue -Because 'the module the procedure imports travels the same way'
+        }
+
+        # The module imports Paths.psm1 from its own directory, so a copy staged alone loads
+        # without the platform answer and the first credential check dies. Imported the way a
+        # worker imports it: from the staging directory, in a fresh process with no profile, and
+        # driven through a function that needs the nested module.
+        It 'stages what the browser module imports, so the copy loads in a fresh process' {
+            Set-AgentStartState
+            $f = New-DispatchFixture 'browser-module-imports'
+            Set-ReadFirstBrief -Fixture $f -Leaf @('SKILL.md', 'BrowserVerify.psm1') `
+                -From $script:ProcedureFile -BrowserChecks
+
+            $r = & $script:DispatchScript -RepoPath $f.Repo -Name 'T-8037' `
+                -BriefPath $f.BriefPath -DataPath $f.DataPath -ReadPath $script:BrowserFiles
+            $r.id | Should -Be 'T-8037'
+
+            $copy = (Resolve-Path (Join-Path $f.BriefDir 'read-first\BrowserVerify.psm1')).Path
+            Test-Path -LiteralPath (Join-Path (Split-Path $copy -Parent) 'Paths.psm1') |
+                Should -BeTrue
+
+            $unset = 'KH_TEST_UNSET_' + [guid]::NewGuid().ToString('N')
+            $child = @"
+`$ErrorActionPreference = 'Stop'
+Import-Module '$($copy -replace "'", "''")'
+(Get-BrowserCredentialStatus -Variable '$unset').summary
+"@
+            $out = & pwsh -NoProfile -NonInteractive -Command $child 2>&1
+            $LASTEXITCODE | Should -Be 0 -Because ($out -join "`n")
+            ($out -join "`n") | Should -Be "$unset - not set, so no login was available."
+        }
+
+        # A different file of that name would land on the import's copy, and the worker would load
+        # whichever was copied last.
+        It 'refuses a -ReadPath naming another Paths.psm1 beside the browser module' {
+            Set-AgentStartState
+            $f = New-DispatchFixture 'browser-paths-collision'
+            $other = Join-Path $f.DataPath 'Paths.psm1'
+            Set-Content -Path $other -Value '# not the installation''s' -Encoding utf8
+            Set-ReadFirstBrief -Fixture $f -Leaf @('SKILL.md', 'BrowserVerify.psm1', 'Paths.psm1') `
+                -From $script:ProcedureFile -BrowserChecks
+
+            $msg = ''
+            try {
+                & $script:DispatchScript -RepoPath $f.Repo -Name 'T-8038' `
+                    -BriefPath $f.BriefPath -DataPath $f.DataPath `
+                    -ReadPath (@($script:BrowserFiles) + $other)
+            } catch { $msg = $_.Exception.Message }
+            $msg | Should -BeLike '*Paths.psm1*One would overwrite the other*'
+            $msg | Should -BeLike '*Nothing was created*'
+            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
+        }
+
+        # A module whose own import is not beside it cannot be staged importable, so the dispatch
+        # stops naming the file rather than handing over a copy that will not load.
+        It 'refuses to stage a browser module with no Paths.psm1 beside its source' {
+            Set-AgentStartState
+            $f = New-DispatchFixture 'browser-paths-missing'
+            $lone = Join-Path $f.DataPath 'lone'
+            New-Item -ItemType Directory -Path $lone | Out-Null
+            $module = Join-Path $lone 'BrowserVerify.psm1'
+            Copy-Item -LiteralPath $script:ModuleFile -Destination $module
+            Set-ReadFirstBrief -Fixture $f -Leaf 'BrowserVerify.psm1' -From $module
+
+            $msg = ''
+            try {
+                & $script:DispatchScript -RepoPath $f.Repo -Name 'T-8039' `
+                    -BriefPath $f.BriefPath -DataPath $f.DataPath -ReadPath $module
+            } catch { $msg = $_.Exception.Message }
+            $msg | Should -BeLike "*$(Join-Path $lone 'Paths.psm1')*could not be opened*"
+            $msg | Should -BeLike '*Nothing was created*'
+            Test-Path -LiteralPath (Join-Path $f.BriefDir 'read-first') | Should -BeFalse
         }
 
         # Every copy is in the section, so a line saying nothing applies beyond one of them
