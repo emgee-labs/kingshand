@@ -117,16 +117,17 @@ in the analysis brief rather than in chat, which does not survive a session.
 
 `muster` owns intake, the brief, both gates, dispatch, close-out and teardown. Load it and follow
 it; nothing here restates any of it. What is particular to an analysis is what its brief asks
-for, and that is four parts of one written deliverable, in the worker's `report.md`:
+for, and that is five parts of one written deliverable, in the worker's `report.md`:
 
 1. **The division** - one section per layer the King named, and for each layer the work it holds,
    stated as tasks somebody could pick up and finish.
 2. **The requirement ledger** - every requirement the worker read, each one marked as covered by
-   a named task, judged ambiguous, or assumed with the assumption written out.
-3. **The edge cases** - per layer, what happens when the input is empty, when it is at its limit,
+   a named task, judged ambiguous, or assumed with the number of its row in the assumption table.
+3. **The assumption table** - its own section below.
+4. **The edge cases** - per layer, what happens when the input is empty, when it is at its limit,
    when the step before it failed, and when two of those land at once. Before anyone writes code,
    which is the point of doing this at all.
-4. **The overlap map**, whenever there is more than one story. Its own section below.
+5. **The overlap map**, whenever there is more than one story. Its own section below.
 
 Two things the brief must also say, because an analysis dispatch is unlike an implementation one:
 
@@ -140,6 +141,33 @@ Two things the brief must also say, because an analysis dispatch is unlike an im
   comes back with a commit, a pushed branch or a pull request has exceeded its brief.
 - **Where two shapes are live, compare them.** Two or three approaches, their trade-offs, and a
   recommendation. That is the brainstorming half, and its own section below owns it.
+
+### The assumption table, and checking the records before assuming
+
+**Wherever the reading meets a point the story, the ticket and the King's settled answers leave
+open, the worker records it as a row in one numbered table: the point, the assumption made, the
+record checked - or "none found" - and whether it blocks a ticket or can be carried.** The ledger
+holds what the story says; the table is the assumed side and nothing else, so a reader can tell the
+two apart without re-reading the story.
+
+**Check the project's own records before assuming anything.** Before a row is written, the worker
+looks for the answer in that project's rules and criteria files, its earlier reports and recorded
+decisions, and the code itself, and names the record that settled or informed the point. **An
+assumption a record already answers is not an assumption** - it is settled, the ledger cites that
+record beside it, and it never reaches the table. "The story does not say, so I will assume" is the
+reasoning this catches: in one side-by-side breakdown of a single story, this skill marked a point
+as blocking a ticket and needing the forge when a local record already answered it, and the check
+above is what found that record.
+
+**Carry on past a row that can be carried; do not stop on it.** A row that blocks a ticket is an
+ambiguity the analysis could not settle, so it goes where the exactness section below sends one,
+and is put to the King as one of this skill's ordinary questions before any ticket it blocks is
+filed.
+
+**The table is a record, not a stage.** The division, the ticket count, the grouping by shared area
+and the way questions are put are exactly what they would have been without it. It does not ask for
+developer lanes, effort rounds, per-file plans or a task per step - an analysis that grows into a
+long implementation plan has stopped being a set of tickets the King can file.
 
 ### How an analysis dispatch ends, and what `muster` still lacks
 
@@ -212,8 +240,8 @@ and the story side by side.
   the King has to is a decision, and `decree` owns what happens to it. It is filed before the
   analysis is treated as complete.
 - **Assumptions written out.** Where the analysis proceeded on an assumption instead of stopping,
-  the assumption is in the report in its own words, so a wrong reading is visible rather than
-  inferred later from a task that came out strange.
+  the assumption is a row in the assumption table Step 2 asks for, so a wrong
+  reading is visible rather than inferred later from a task that came out strange.
 
 ## Brainstorming is part of this, and never a second skill
 
