@@ -140,7 +140,10 @@ So, in order:
    `origin/dev`, both fast-forward only.** On the branch the checkout has open, that is
    `git merge --ff-only origin/<branch>`; the other is moved without switching to it, with
    `git fetch origin <branch>:<branch>`, which git refuses for anything but a fast-forward. With
-   neither open, move both that way.
+   neither open, move both that way. Then check each: `git rev-list --count origin/<branch>..<branch>`
+   must print 0. `git merge --ff-only` does not refuse a branch that is only ahead of the remote -
+   it says "Already up to date" - so a local branch holding commits the remote lacks counts as a
+   refused fast-forward too.
 
 **Never merge `main` or a release tag back into `dev`.** `dev` already holds everything `main`
 does, and a merge back gives the local `dev` commits GitHub's `dev` never has, so the next pull
