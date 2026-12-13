@@ -2960,9 +2960,9 @@ Describe 'survey Charted Next reads the real queue' {
 }
 
 Describe 'chronicle keeps the description that is its only trigger' {
-    # Nothing runs chronicle. There is no hook, no timer and no scheduled pass - it fires because the
-    # Hand reads this description in the skill listing every turn and recognises the situation
-    # in it. Delete the situation from the description and the skill still loads on /chronicle and
+    # Nothing runs chronicle. There is no timer and no scheduled pass, and the one hook only asks -
+    # it fires because the Hand reads this description in the skill listing every turn and
+    # recognises the situation in it. Delete the situation from the description and the skill still loads on /chronicle and
     # otherwise never runs again, silently. That is why the trigger clause is pinned verbatim
     # rather than checked for a keyword.
     BeforeAll {
@@ -2995,7 +2995,7 @@ Describe 'chronicle keeps the description that is its only trigger' {
             -Phrase ('Invoke `chronicle` when the user invokes `/chronicle`, before a session reset or ' +
                      'context compaction, or periodically to keep operational memory current.')
         Assert-Phrase -Text $text -Where 'the CLAUDE.md Skills section' `
-            -Phrase 'Nothing runs it on your behalf either.'
+            -Phrase 'Nothing runs it on your behalf either, but a `Stop` hook, on by default, asks for it'
     }
 }
 
@@ -3083,9 +3083,42 @@ Describe 'chronicle curates memory rather than accumulating it' {
     }
 }
 
+Describe 'the Stop hook asks for chronicle before the context compacts' {
+    # The hook can only ask; the Hand is what runs the pass. So the ask is answered by a rule in the
+    # always-loaded file, and the off switch is the King's alone. ChronicleGuard.Tests.ps1 tests the
+    # hook's behaviour through the script; these pin the rule the Hand obeys when it fires.
+    BeforeAll {
+        $script:GuardSkills = Get-HandSection 'Skills'
+    }
+
+    It 'CLAUDE.md tells the Hand to run chronicle when the hook asks, then carry on' {
+        Assert-Phrase -Text $script:GuardSkills -Where 'CLAUDE.md Skills' `
+            -Phrase ('**when a turn end is blocked with a request to run `chronicle`, run it, then ' +
+                     'carry on**')
+        Assert-Phrase -Text $script:GuardSkills -Where 'CLAUDE.md Skills' `
+            -Phrase 'once per crossing of a context token line set below where this machine compacts'
+    }
+
+    It 'CLAUDE.md keeps the off switch on the King''s word' {
+        Assert-Phrase -Text $script:GuardSkills -Where 'CLAUDE.md Skills' `
+            -Phrase ('**Turn it off only on the King''s word**, with `enabled: false` in ' +
+                     '`state\chronicle-guard.json`')
+    }
+
+    It 'chronicle runs its complete pass when the hook asks for one' {
+        Assert-Phrase -Text (Get-DocText $script:ChronicleMd) -Where 'the chronicle skill' `
+            -Phrase 'That includes a pass the `Stop` hook asked for when the context crossed its line'
+    }
+
+    It 'the guard script is listed in the Tooling table' {
+        Assert-Phrase -Text (Get-HandSection 'Tooling') -Where 'the CLAUDE.md tooling table' `
+            -Phrase '| `bin\Invoke-ChronicleGuard.ps1` |'
+    }
+}
+
 Describe 'a correction is written the moment it happens, into an inbox chronicle drains' {
     # Two halves of one mechanism, and neither works alone. Nothing made a learning get written when
-    # it was learned - chronicle only ever runs when the King asks for it, which is the "if someone
+    # it was learned - chronicle then ran only when the King asked for it, which is the "if someone
     # remembers" they rejected - and the offload sweep had no destination the Hand could write, so a
     # sweep that ran could never actually offload anything. The obligation is prose in an
     # always-loaded file and the drain is prose in a skill, so the text IS the mechanism here.
