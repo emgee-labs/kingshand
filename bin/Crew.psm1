@@ -463,9 +463,9 @@ function Get-CrewArchivePath {
     Join-Path (Split-Path -Parent $StatePath) $script:ArchiveLeaf
 }
 
-# The archive as a hashtable - `kind` and `workers`, each archived record keyed by `<id>@<archived_at>`
-# and carrying `id`, `archived_at` and `archive_reason` beside its own fields. An absent file is an empty archive, which is the ordinary
-# state before anything has been moved. A file that is there and is not this module's own - it will
+# The archive as a hashtable - `kind` and `workers`, each archived record keyed by
+# `<id>@<archived_at>` and carrying `id`, `archived_at` and `archive_reason` beside its own fields.
+# An absent file is an empty archive, which is the ordinary state before anything has been moved. A file that is there and is not this module's own - it will
 # not parse, or it carries no archive marker - throws naming why, because it is never read as empty
 # and never written over.
 function Import-CrewArchive {
