@@ -2045,6 +2045,9 @@ Describe 'rally states what steering can and cannot do, and protects unlanded wo
         Assert-Phrase -Text $text -Where 'the relaunch step' `
             -Phrase ('Where the copy is gone, dispatch a fresh one through the normal `muster` path ' +
                      'instead.')
+        Assert-Phrase -Text $text -Where 'the relaunch step' `
+            -Phrase '**Arm a fresh watch on it straight after, as `muster` Step 4 describes**'
+        Assert-Phrase -Text $text -Where 'the relaunch step' -Phrase 'the watch that flagged it has ended.'
         @(Get-CodeFence $script:StuckMd | Where-Object { $_.Contains('Start-WorkerRelaunch -WorkerId "<worker id>"') }).Count |
             Should -Be 1 -Because 'the relaunch step hands the reader the relaunch call itself'
     }

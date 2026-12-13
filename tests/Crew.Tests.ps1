@@ -243,6 +243,18 @@ Describe 'the worker''s conversation - Read-WorkerSessionId, Set-CrewSessionId, 
         $r.detail    | Should -BeLike "*recorded session $($script:IdA) has no transcript left*"
     }
 
+    It 'says a recorded id could not be checked, never that its transcript is gone, with no home' {
+        Set-CrewSessionId -State $script:s -WorkerId 'T-2002' -SessionId $script:IdA
+        $saved = @{ c = $env:CLAUDE_CONFIG_DIR; u = $env:USERPROFILE; h = $env:HOME }
+        try {
+            $env:CLAUDE_CONFIG_DIR = ''; $env:USERPROFILE = ''; $env:HOME = ''
+            $r = Get-WorkerResumeSession -State $script:s -WorkerId 'T-2002'
+            $r.resume | Should -BeFalse
+            $r.detail | Should -BeLike "*whether recorded session $($script:IdA) still has a transcript could not be checked*"
+            $r.detail | Should -Not -BeLike '*no transcript left*'
+        } finally { $env:CLAUDE_CONFIG_DIR = $saved.c; $env:USERPROFILE = $saved.u; $env:HOME = $saved.h }
+    }
+
     It 'starts fresh with nothing recorded and nothing in the copy' {
         $r = Get-WorkerResumeSession -State $script:s -WorkerId 'T-2002' -ProjectsRoot $script:Root
         $r.resume | Should -BeFalse

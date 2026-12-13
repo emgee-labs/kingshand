@@ -346,8 +346,9 @@ the rule above describes and its stage is left alone.
 
    **It picks the worker's old conversation back up with `/resume` when that conversation's
    transcript is still there, and starts fresh otherwise; its `start` says which.** Its comment in
-   `bin\Teardown.psm1` owns the order and every refusal. Where the copy is gone, dispatch a fresh
-   one through the normal `muster` path instead.
+   `bin\Teardown.psm1` owns the order and every refusal. **Arm a fresh watch on it straight after,
+   as `muster` Step 4 describes** [rule:muster/arm-watch] - the watch that flagged it has ended.
+   Where the copy is gone, dispatch a fresh one through the normal `muster` path instead.
    **A worker recorded with `checkout` is relaunched as `fief`'s `A wedged warm worker`
    paragraph says** [rule:fief/wedged-worker]: plain `Stop-CheckoutWorker`, the same name, brief
    and branch with

@@ -348,7 +348,10 @@ function Set-CrewRelaunch {
 #
 # Claude Code keeps each session's transcript as a JSON lines file named `<session id>.jsonl`, in
 # one folder per working directory under its config directory's `projects` folder: the directory's
-# full path with every character that is not a letter or a digit turned into `-`. A worker's copy
+# full path with every character that is not a letter or a digit turned into `-`. That name is
+# Claude Code's own, read off its folders rather than documented, so a version that names them
+# differently reads `none` here and every relaunch starts fresh - a run of `fresh` results is that
+# to check first, not a fault elsewhere. A worker's copy
 # is a folder nothing else runs in, so the newest transcript there is the worker's own
 # conversation - six worker copies read on one day held exactly one each, review gate runs
 # included. A checkout worker shares its folder with the King's own sessions, so its newest
@@ -511,12 +514,15 @@ function Get-WorkerResumeSession {
     if ($recorded -match $script:SessionIdPattern) {
         try {
             $root = if ($ProjectsRoot) { $ProjectsRoot } else { Get-ClaudeProjectsRoot }
-            $file = Join-Path (Get-WorkerTranscriptFolder -Copy "$($rec.worktree)" -ProjectsRoot $root) "$recorded.jsonl"
-            if (Test-Path -LiteralPath $file -PathType Leaf) {
-                return & $answer $true $recorded 'record' ("resuming recorded session $recorded, whose transcript " +
-                                                           "is still there ($($read.detail))")
-            }
-        } catch { }
+        } catch {
+            return & $answer $false '' '' ("starting fresh: whether recorded session $recorded still has a " +
+                                           "transcript could not be checked - $($_.Exception.Message); and $($read.detail)")
+        }
+        $file = Join-Path (Get-WorkerTranscriptFolder -Copy "$($rec.worktree)" -ProjectsRoot $root) "$recorded.jsonl"
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+            return & $answer $true $recorded 'record' ("resuming recorded session $recorded, whose transcript " +
+                                                       "is still there ($($read.detail))")
+        }
         return & $answer $false '' '' "starting fresh: recorded session $recorded has no transcript left, and $($read.detail)"
     }
     & $answer $false '' '' "starting fresh: $($read.detail)"
