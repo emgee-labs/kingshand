@@ -336,8 +336,19 @@ the rule above describes and its stage is left alone.
    deserves the same suspicion.
 
 4. **Relaunch.** If the worker is genuinely wedged, relaunch it - stop the worker, reconcile its
-   worktree per the section above, then dispatch a fresh one through the normal `muster` path with
-   the same brief plus a concise progress note saying what was already done and what remains.
+   worktree per the section above, then start it again in that same copy with a prompt pointing at
+   the same brief plus a concise progress note saying what was already done and what remains:
+
+   ```powershell
+   Import-Module $env:KINGSHAND_HOME\bin\Teardown.psm1 -Force
+   Start-WorkerRelaunch -WorkerId "<worker id>" -Prompt "<brief path, then the progress note>"
+   ```
+
+   **It picks the worker's old conversation back up with `/resume` when that conversation's
+   transcript is still there, and starts fresh otherwise; its `start` says which.** Its comment in
+   `bin\Teardown.psm1` owns the order and every refusal. **Arm a fresh watch on it straight after,
+   as `muster` Step 4 describes** [rule:muster/arm-watch] - the watch that flagged it has ended.
+   Where the copy is gone, dispatch a fresh one through the normal `muster` path instead.
    **A worker recorded with `checkout` is relaunched as `fief`'s `A wedged warm worker`
    paragraph says** [rule:fief/wedged-worker]: plain `Stop-CheckoutWorker`, the same name, brief
    and branch with
@@ -352,7 +363,7 @@ the rule above describes and its stage is left alone.
 
    Relaunch is cheap only once the commits are safe. Until they are, it is destructive. A
    relaunch also needs a pane: if the old worker did not exit cleanly, its pane is unusable, so
-   discard it and let the dispatch make a fresh one at the same worktree.
+   discard it - the relaunch always makes a fresh one at the same worktree.
    <!-- rule:rally/relaunch -->
 
 5. **Report the failure.** If a second relaunch fails too, set the stage to `failed` and tell the

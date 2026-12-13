@@ -1683,7 +1683,8 @@ branch_sync:
         $script:Copy = New-WorkerCopy $script:F 'w-pause' -Stage 'implementing' -PaneId 'p1'
         Add-FakePane -PaneId 'p1' -Cwd $script:Copy -Workspace 'w1' -Agent 'w-pause'
         $script:Record = Join-Path $script:F.data 'w-pause\pause.md'
-        $script:Suspend = { Suspend-Worker -WorkerId 'w-pause' -StatePath $script:F.state -DataPath $script:F.data }
+        $script:Projects = Join-Path $script:F.root 'projects'
+        $script:Suspend = { Suspend-Worker -WorkerId 'w-pause' -StatePath $script:F.state -DataPath $script:F.data -ProjectsRoot $script:Projects }
     }
 
     It 'ends a running gate run, stops the worker, closes its pane, keeps the copy and writes the record' {
@@ -1714,10 +1715,11 @@ branch_sync:
         $text.Contains('- Stage before the pause: implementing') | Should -BeTrue
         $text.Contains('run 01RUN read running; steps: review completed, test running') | Should -BeTrue
         $text.Contains('## Uncommitted files') | Should -BeTrue
-        $text.Contains("Set-CrewRelaunch -State `$s -WorkerId 'w-pause'") | Should -BeTrue
-        $text.Contains("New-HerdrPane -Cwd '$($script:Copy)'") | Should -BeTrue
+        $text.Contains("Start-WorkerRelaunch -WorkerId 'w-pause' -StatePath '$($script:F.state)'") | Should -BeTrue
+        $text.Contains('- Conversation: none to resume, so the resume starts fresh (none:') | Should -BeTrue
 
         (Import-CrewState -Path $script:F.state).workers['w-pause'].stage | Should -Be 'paused'
+        (Import-CrewState -Path $script:F.state).workers['w-pause'].Contains('session_id') | Should -BeFalse
         @((Get-IndexEntries -Project 'acme-api' -DataPath $script:F.data) | Where-Object { $_.path -like '*w-pause\pause.md' }).Count |
             Should -Be 1
     }
@@ -1805,20 +1807,34 @@ branch_sync:
         $resume = ([regex]::Match($text, '(?s)```powershell\r?\n(.*?)\r?\n```')).Groups[1].Value
         $resume | Should -Not -BeNullOrEmpty
 
-        Import-Module "$PSScriptRoot\..\bin\Herdr.psm1"
-        Mock Start-HerdrServer { $script:Herdr.stops.Add('server') }
-        Mock New-HerdrPane { 'p9' }
-        Mock Start-HerdrAgent { [pscustomobject]@{ name = $Name } }
-        Mock Get-HerdrAgentState { 'idle' }
-        Mock Send-HerdrPrompt { [pscustomobject]@{ blocked = $true } }
+        Mock -ModuleName Teardown Start-HerdrServer { $script:Herdr.stops.Add('server') }
+        Mock -ModuleName Teardown New-HerdrPane { 'p9' }
+        Mock -ModuleName Teardown Start-HerdrAgent { [pscustomobject]@{ name = $Name } }
+        Mock -ModuleName Teardown Get-HerdrAgentState { 'idle' }
+        Mock -ModuleName Teardown Send-HerdrPrompt { [pscustomobject]@{ blocked = $true } }
 
         { Invoke-Expression $resume } | Should -Throw '*did not take its prompt*'
         (Import-CrewState -Path $script:F.state).workers['w-pause'].stage | Should -Be 'paused'
         $script:Herdr.stops | Should -Contain 'server'
 
-        Mock Send-HerdrPrompt { [pscustomobject]@{ status = 'idle' } }
+        Mock -ModuleName Teardown Send-HerdrPrompt { [pscustomobject]@{ status = 'idle' } }
         Invoke-Expression $resume
         (Import-CrewState -Path $script:F.state).workers['w-pause'].stage | Should -Be 'dispatched'
+    }
+
+    It 'records the conversation the resume picks back up, read from the copy''s newest transcript' {
+        $script:Gate.readings.Enqueue((New-GateReading -Status 'no-run' -RunStatus ''))
+        $id = '11111111-2222-4333-8444-555555555555'
+        $folder = Join-Path $script:Projects ($script:Copy -replace '[^A-Za-z0-9]', '-')
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        Set-Content -LiteralPath (Join-Path $folder "$id.jsonl") -Value "{`"sessionId`":`"$id`"}"
+
+        $r = & $script:Suspend
+
+        $r.outcome | Should -Be 'paused'
+        (Get-Content -LiteralPath $r.record -Raw).Contains("- Conversation: $id - the resume picks this conversation back up") |
+            Should -BeTrue
+        (Import-CrewState -Path $script:F.state).workers['w-pause'].session_id | Should -Be $id
     }
 
     It 'reports pane-closed when one of several workers in the copy had its pane closed' {
@@ -2197,5 +2213,137 @@ branch_sync:
     It 'throws for a worker crew.json does not know' {
         { Suspend-Worker -WorkerId 'nobody' -StatePath $script:F.state -DataPath $script:F.data } |
             Should -Throw '*nothing recorded to pause*'
+    }
+}
+
+# Start-WorkerRelaunch with herdr faked: every prompt sent is recorded in order, with whether it
+# was waited on. The copy and crew.json are real; the transcript folder is a test folder.
+Describe 'Start-WorkerRelaunch' {
+    BeforeEach {
+        $script:Sent = [System.Collections.Generic.List[object]]::new()
+        $script:AfterResume = 'done'      # the state the worker reads once /resume has been sent
+        $script:ResumeThrows = $false
+        $script:PromptBlocked = $false
+        Mock -ModuleName Teardown Start-HerdrServer { $script:Sent.Add('server') }
+        Mock -ModuleName Teardown New-HerdrPane { 'p9' }
+        Mock -ModuleName Teardown Start-HerdrAgent { [pscustomobject]@{ name = $Name } }
+        Mock -ModuleName Teardown Get-HerdrAgentState {
+            if (@($script:Sent | Where-Object { "$_" -like '/resume *' }).Count -gt 0) { return $script:AfterResume }
+            'idle'
+        }
+        Mock -ModuleName Teardown Send-HerdrPrompt {
+            if ($Text -like '/resume *' -and $script:ResumeThrows) { throw 'herdr agent prompt: timeout - waited' }
+            $script:Sent.Add($Text)
+            if ($Text -like '/resume *') { if (-not $Wait) { throw '/resume was sent without waiting' } }
+            elseif ($script:PromptBlocked) { return [pscustomobject]@{ blocked = $true; error = 'agent_blocked' } }
+            [pscustomobject]@{ agent_status = 'idle' }
+        }
+
+        $script:F = New-Fixture
+        $script:Copy = New-WorkerCopy $script:F 'w-again' -Stage 'paused' -PaneId 'p1'
+        $script:Projects = Join-Path $script:F.root 'projects'
+        $script:Id = '11111111-2222-4333-8444-555555555555'
+        $script:Relaunch = {
+            Start-WorkerRelaunch -WorkerId 'w-again' -Prompt 'read your brief' -StatePath $script:F.state `
+                                 -ProjectsRoot $script:Projects
+        }
+        function Add-Transcript {
+            $folder = Join-Path $script:Projects ($script:Copy -replace '[^A-Za-z0-9]', '-')
+            New-Item -ItemType Directory -Force -Path $folder | Out-Null
+            Set-Content -LiteralPath (Join-Path $folder "$($script:Id).jsonl") -Value "{`"sessionId`":`"$($script:Id)`"}"
+        }
+    }
+
+    It 'sends /resume first and waits on it, then the prompt, and records the session it resumed' {
+        Add-Transcript
+        $r = & $script:Relaunch
+
+        $r.start     | Should -Be 'resumed'
+        $r.sessionId | Should -Be $script:Id
+        $r.paneId    | Should -Be 'p9'
+        @($script:Sent) | Should -Be @('server', "/resume $($script:Id)", 'read your brief')
+        $rec = (Import-CrewState -Path $script:F.state).workers['w-again']
+        $rec.stage      | Should -Be 'dispatched'
+        $rec.pane_id    | Should -Be 'p9'
+        $rec.session_id | Should -Be $script:Id
+    }
+
+    It 'starts fresh with only the prompt when there is no transcript, and says so' {
+        $r = & $script:Relaunch
+
+        $r.start     | Should -Be 'fresh'
+        $r.sessionId | Should -Be ''
+        $r.detail    | Should -BeLike 'starting fresh:*'
+        @($script:Sent) | Should -Be @('server', 'read your brief')
+        $rec = (Import-CrewState -Path $script:F.state).workers['w-again']
+        $rec.stage | Should -Be 'dispatched'
+        $rec.Contains('session_id') | Should -BeFalse
+    }
+
+    It 'stops before the prompt when the worker sits on a prompt after /resume, answering nothing' {
+        Add-Transcript
+        $script:AfterResume = 'blocked'
+        { & $script:Relaunch } | Should -Throw '*blocked on a prompt in pane p9 after /resume*'
+        @($script:Sent) | Should -Not -Contain 'read your brief'
+        (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
+    }
+
+    It 'stops naming the pane when the worker does not settle after /resume' {
+        Add-Transcript
+        $script:ResumeThrows = $true
+        { & $script:Relaunch } | Should -Throw '*did not settle after /resume*timeout*'
+        @($script:Sent) | Should -Not -Contain 'read your brief'
+        (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
+    }
+
+    It 'sends nothing and leaves the record when herdr starts no worker' {
+        Add-Transcript
+        Mock -ModuleName Teardown Start-HerdrAgent { $null }
+        { & $script:Relaunch } | Should -Throw '*herdr started no worker in pane p9*'
+        @($script:Sent) | Should -Be @('server')
+        (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
+    }
+
+    It 'sends nothing, not even /resume, to a worker that starts on a prompt' {
+        Add-Transcript
+        Mock -ModuleName Teardown Get-HerdrAgentState { 'blocked' }
+        { & $script:Relaunch } | Should -Throw '*blocked on a prompt in pane p9 - read it before answering*'
+        @($script:Sent) | Should -Be @('server')
+        (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
+    }
+
+    It 'leaves the record as it was when the prompt bounces' {
+        $script:PromptBlocked = $true
+        { & $script:Relaunch } | Should -Throw '*did not take its prompt*'
+        (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
+    }
+
+    It 'refuses a worker with no copy, a cleaned-up one, a checkout one and an unknown one, starting nothing' {
+        $s = Import-CrewState -Path $script:F.state
+        Add-CrewWorker -State $s -WorkerId 'w-gone' -Ticket 'w-gone' -Kind 'adhoc' -Repo 'acme-api' `
+                       -Worktree (Join-Path $script:F.root 'nowhere') -Branch 'b' -Brief 'f'
+        Add-CrewWorker -State $s -WorkerId 'w-done' -Ticket 'w-done' -Kind 'adhoc' -Repo 'acme-api' `
+                       -Worktree $script:Copy -Branch 'b' -Brief 'f'
+        Set-CrewTornDown -State $s -WorkerId 'w-done'
+        Add-CrewWorker -State $s -WorkerId 'w-co' -Ticket 'w-co' -Kind 'adhoc' -Repo 'acme-api' `
+                       -Worktree $script:F.repo -Branch 'b' -Brief 'f' -InCheckout -SettingsRecord 'r'
+        Save-CrewState -State $s -Path $script:F.state
+
+        foreach ($case in @(@('w-gone', '*no copy on disk*'), @('w-done', '*already cleaned up*'),
+                            @('w-co', '*own checkout*'), @('nobody', '*nothing recorded to relaunch*'))) {
+            { Start-WorkerRelaunch -WorkerId $case[0] -Prompt 'x' -StatePath $script:F.state -ProjectsRoot $script:Projects } |
+                Should -Throw $case[1]
+        }
+        @($script:Sent).Count | Should -Be 0
+    }
+
+    It 'reads the installation''s own crew.json when no state path is passed' {
+        $saved = $env:KINGSHAND_HOME
+        try {
+            $env:KINGSHAND_HOME = $script:F.root
+            $r = Start-WorkerRelaunch -WorkerId 'w-again' -Prompt 'read your brief' -ProjectsRoot $script:Projects
+            $r.start | Should -Be 'fresh'
+            (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'dispatched'
+        } finally { $env:KINGSHAND_HOME = $saved }
     }
 }
