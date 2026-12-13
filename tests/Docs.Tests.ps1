@@ -8344,6 +8344,10 @@ Describe 'counsel splits the dialogue from the reading, and only the King starts
     # implementation plan are the four parts of that habit, so each is pinned.
     It 'records unsettled points in a checked assumption table and carries on' {
         Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
+            -Phrase 'and that is five parts of one written deliverable'
+        Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
+            -Phrase '3. **The assumption table** - its own section below.'
+        Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
             -Phrase ('**Wherever the reading meets a point the story, the ticket and the King''s settled ' +
                      'answers leave open, the worker records it as a row in one numbered table: the ' +
                      'point, the assumption made, the record checked - or "none found" - and whether ' +
