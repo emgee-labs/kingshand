@@ -146,7 +146,10 @@ So, in order:
 does, and a merge back gives the local `dev` commits GitHub's `dev` never has, so the next pull
 cannot fast-forward and the gap grows with every release. **A refused fast-forward is reported
 as a divergence, and nothing is merged** - no merge, rebase or reset to make it go through. The
-branch stays where it was until somebody decides what the extra commits are. Measured once at 40
+branch stays where it was until somebody decides what the extra commits are. Read git's message
+before calling it that: git also refuses when the branch is open in another worktree, or when
+uncommitted changes would be overwritten, and either is reported as what it is, not as a
+divergence - nothing is merged for those either. Measured once at 40
 commits on the local `dev` that GitHub's did not have, and a local `main` 399 commits behind.
 
 The tag name is `v` plus the version in `VERSION`, and the two must agree: `/update` reads the
