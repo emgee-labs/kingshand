@@ -322,8 +322,37 @@ Describe 'a session with nothing recorded still gets a digest' {
 # so it is live and idle and prints identically to one still working - crew.json's pointer is the
 # only thing that separates them, and dropping it from the line puts the guess back on the surface
 # the field was added to take it off.
+#
+# Both workers are read live from a herdr stand-in on PATH, because that is the case the pointer
+# is for, and because whether a worker recorded as working gets a line at all turns on liveness:
+# read not live, it is counted rather than named. Left to this machine's own herdr, a server that
+# answers and does not know these fixture workers counts them both, and the lines these cases read
+# are never printed.
 Describe 'a worker parked on a decision is not printed as a worker still working' {
     BeforeAll {
+        Import-Module (Join-Path $PSScriptRoot 'TestExecutable.psm1') -Force
+        # One answer to every call: the server is running, both workers are in the agent list, and
+        # each reads `idle` - a parked worker's turn has ended cleanly - with nothing on its screen.
+        $herdrDir = Join-Path $TestDrive 'herdr-parked'
+        New-Item -ItemType Directory -Force -Path $herdrDir | Out-Null
+        $answer = Join-Path $herdrDir 'answer.txt'
+        Set-Content -LiteralPath $answer -Encoding utf8 -Value (
+            '{"server":{"running":true,"status":"running","compatible":true},' +
+            '"agents":[{"name":"w-parked","agent_status":"idle"},{"name":"w-running","agent_status":"idle"}],' +
+            '"agent":{"name":"w-parked","agent_status":"idle"},"panes":[],"workspaces":[]}')
+        $null = New-TestExecutable -Path (Join-Path $herdrDir 'herdr') `
+            -Cmd @("type `"$answer`"", 'exit /b 0') -Sh @("cat '$answer'", 'exit 0')
+        $script:HerdrLive = $herdrDir
+
+        function Get-ParkedDigest {
+            param([Parameter(Mandatory)]$Fixture)
+            $saved = $env:PATH
+            try {
+                $env:PATH = $script:HerdrLive + [IO.Path]::PathSeparator + $env:PATH
+                Get-Digest $Fixture
+            } finally { $env:PATH = $saved }
+        }
+
         $script:Parked = New-Fixture 'parked'
         @{
             workers = @{
@@ -332,12 +361,14 @@ Describe 'a worker parked on a decision is not printed as a worker still working
                 'w-running' = @{ ticket = 'T-1002'; kind = 'ticket'; repo = 'acme-api'; stage = 'implementing' }
             }
         } | ConvertTo-Json -Depth 10 | Set-Content -Path $script:Parked.State -Encoding utf8
-        $script:ParkedText = Get-Digest $script:Parked
+        $script:ParkedText = Get-ParkedDigest $script:Parked
     }
 
     It 'names the decision the parked worker stopped on, on its own line' {
         $line = @($script:ParkedText -split "`r?`n" | Where-Object { $_ -match '^\s*- w-parked ' })[0]
-        $line | Should -Not -BeNullOrEmpty -Because 'a recorded worker is always listed'
+        $line | Should -Not -BeNullOrEmpty -Because 'a live worker is always listed'
+        $line.Contains('live/idle') |
+            Should -BeTrue -Because 'liveness comes from the stand-in, never from this machine''s herdr'
         $line.Contains('last parked on decision T-1001-shorter-hero-copy') |
             Should -BeTrue -Because 'the pointer is the only thing that separates it from a worker making progress'
     }
@@ -359,7 +390,7 @@ Describe 'a worker parked on a decision is not printed as a worker still working
     }
 
     It 'still renders without throwing, which is the whole contract of this script' {
-        { Get-Digest $script:Parked } | Should -Not -Throw
+        { Get-ParkedDigest $script:Parked } | Should -Not -Throw
     }
 }
 
