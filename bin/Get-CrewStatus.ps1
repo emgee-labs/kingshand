@@ -43,9 +43,14 @@
 
   `over` is $true where the stage is over - `landed`, `failed` or `reported` - read through
   Crew.psm1's Test-CrewStageOver, which owns that list. Every other stage reads $false.
+
+  `archived` is $false on every row from crew.json. The archive beside it - records moved out as
+  stale, which Crew.psm1's header owns - is read only with -IncludeArchive, and then each of its
+  records is one more row with `archived` $true, joined with herdr exactly as the others are.
+  Without the switch the archive file is not opened at all.
 #>
 [CmdletBinding()]
-param([string]$StatePath)
+param([string]$StatePath, [switch]$IncludeArchive)
 
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot\Paths.psm1" -Force
@@ -58,11 +63,20 @@ if (-not $StatePath) { $StatePath = Join-Path (Get-KingshandHome) 'state' 'crew.
 
 $state = Import-CrewState -Path $StatePath
 
+# Each record to join, with whether it came from the archive. A record the archive cannot be read
+# for throws here rather than being left out, which would read as nothing archived.
+$sources = [System.Collections.Generic.List[object]]::new()
+foreach ($id in $state.workers.Keys) { $sources.Add(@($id, $state, $false)) }
+if ($IncludeArchive) {
+    $archive = Import-CrewArchive -ArchivePath (Get-CrewArchivePath -StatePath $StatePath)
+    foreach ($id in $archive.workers.Keys) { $sources.Add(@($id, $archive, $true)) }
+}
+
 # ONE presence call for the whole join, and none at all when there are no workers to join it to.
 # This is what says which workers herdr knows about; what state each one is really in is corrected
 # per live worker below.
 $agents = @()
-if ($state.workers.Count -gt 0) {
+if ($sources.Count -gt 0) {
     # Get-HerdrAgents already swallows herdr's own errors and returns an empty list, so a server
     # that is not running reads as no live agents - which is the truth: herdr's panes die with it.
     # A herdr that is not installed at all still throws, and that is deliberate: reporting every
@@ -76,8 +90,9 @@ if ($state.workers.Count -gt 0) {
 
 # The rows come back as one list under statute's collection-return rule, so a caller assigns them.
 $rows = [System.Collections.Generic.List[object]]::new()
-foreach ($id in $state.workers.Keys) {
-    $w = $state.workers[$id]
+foreach ($src in $sources) {
+    $id = $src[0]; $from = $src[1]; $archived = $src[2]
+    $w = $from.workers[$id]
 
     # An id with no letter in it cannot name a herdr agent at all, so normalisation refuses. That
     # is a worker herdr can never have known - it reads as not live, and it must not take the rest
@@ -111,7 +126,7 @@ foreach ($id in $state.workers.Keys) {
     # Get-CrewItems owns both record shapes and refuses a list it cannot read; that refusal is
     # carried on the row rather than taking down the status of every other worker.
     $items = @(); $itemsError = ''
-    try { $items = @(foreach ($it in (Get-CrewItems -State $state -WorkerId $id)) { $it.id }) }
+    try { $items = @(foreach ($it in (Get-CrewItems -State $from -WorkerId $id)) { $it.id }) }
     catch { $itemsError = $_.Exception.Message }
 
     $rows.Add([PSCustomObject]@{
@@ -140,6 +155,8 @@ foreach ($id in $state.workers.Keys) {
         # Whether the stage is over - `landed`, `failed` or `reported`. Crew.psm1's
         # Test-CrewStageOver owns the list; appended last so no existing field moves.
         over        = (Test-CrewStageOver -Stage "$($w.stage)")
+        # From the archive rather than crew.json - see the header. Appended last, like over.
+        archived    = $archived
     })
 }
 

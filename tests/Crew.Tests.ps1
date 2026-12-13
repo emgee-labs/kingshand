@@ -519,3 +519,257 @@ Describe 'a session worker carries several items, and nothing else changes shape
             Should -Throw '*pass -InCheckout*'
     }
 }
+
+# ---------------------------------------------------------------------------------------------
+# Stale records and the archive. Crew.psm1's header owns the rule; these drive it through
+# Get-CrewStale and Move-CrewToArchive against a crew.json under TestDrive, never the live one.
+# ---------------------------------------------------------------------------------------------
+Describe 'Get-CrewStale and Move-CrewToArchive' {
+    BeforeAll {
+        # A liveness answer in Get-HerdrLiveness's shape: none, live naming the given agents, or
+        # unknown with its evidence.
+        function New-Liveness {
+            param([string]$State = 'none', [string[]]$Live = @())
+            [pscustomobject]@{
+                state    = $State
+                workers  = @($Live | ForEach-Object { [pscustomobject]@{ name = $_ } })
+                read     = if ($State -eq 'unknown') { 'agents' } else { '' }
+                evidence = if ($State -eq 'unknown') { 'agent list failed in the fake' } else { '' }
+            }
+        }
+
+        # One record, as Add-CrewWorker would write it, aged -Days and optionally given the fields
+        # that decide its class.
+        function Add-Record {
+            param(
+                [Parameter(Mandatory)][hashtable]$Workers, [Parameter(Mandatory)][string]$Id,
+                [string]$Stage = 'dispatched', [double]$Days = 30, [string]$Worktree = '',
+                [switch]$TornDown, [switch]$Checkout, [string]$WaitingOn = '', [string]$DispatchedAt
+            )
+            $at = if ($PSBoundParameters.ContainsKey('DispatchedAt')) { $DispatchedAt }
+                  else { (Get-Date).ToUniversalTime().AddDays(-$Days).ToString('o') }
+            $rec = @{ ticket = $Id; kind = 'adhoc'; repo = 'acme-web'; worktree = $Worktree; branch = "worktree-$Id"
+                      base = 'origin/dev'; brief = "data/$Id/brief.md"; stage = $Stage; dispatched_at = $at
+                      landed = $false; waiting_on = $null }
+            if ($TornDown)  { $rec.torn_down_at = (Get-Date).ToUniversalTime().AddDays(-$Days + 1).ToString('o') }
+            if ($Checkout)  { $rec.checkout = $true; $rec.settings_record = 'D:\x.json' }
+            if ($WaitingOn) { $rec.waiting_on = $WaitingOn }
+            $Workers[$Id] = $rec
+        }
+
+        function New-CrewFile {
+            param([Parameter(Mandatory)][hashtable]$Workers, [string]$Name = ([guid]::NewGuid().ToString('n')))
+            $root = Join-Path $TestDrive $Name
+            New-Item -ItemType Directory -Force -Path (Join-Path $root 'state'), (Join-Path $root 'data') | Out-Null
+            $path = Join-Path $root 'state\crew.json'
+            @{ workers = $Workers } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path -Encoding utf8
+            [pscustomobject]@{ Root = $root; State = $path; Data = (Join-Path $root 'data')
+                               Archive = (Join-Path $root 'state\crew-archive.json') }
+        }
+    }
+
+    Context 'which records are stale, and their class' {
+        BeforeAll {
+            $script:Copy = Join-Path $TestDrive 'a-copy-still-on-disk'
+            New-Item -ItemType Directory -Force -Path $script:Copy | Out-Null
+            $w = @{}
+            Add-Record $w 'gone-copy'      -Worktree (Join-Path $TestDrive 'no-such-copy')
+            Add-Record $w 'cleaned-up'     -Worktree $script:Copy -TornDown
+            Add-Record $w 'kept-copy'      -Worktree $script:Copy
+            Add-Record $w 'parked'         -Worktree (Join-Path $TestDrive 'no-such-copy') -WaitingOn 'acme-a-decision'
+            Add-Record $w 'checkout-open'  -Worktree $script:Copy -Checkout
+            Add-Record $w 'checkout-done'  -Worktree $script:Copy -Checkout -TornDown
+            Add-Record $w 'no-path'        -Stage 'ready'
+            Add-Record $w 'recent'         -Days 2
+            Add-Record $w 'landed-old'     -Stage 'landed'
+            Add-Record $w 'reported-old'   -Stage 'reported'
+            Add-Record $w 'live-old'       -Stage 'gating'
+            Add-Record $w 'no-date'        -DispatchedAt 'not a time'
+            $script:F = New-CrewFile $w 'classes'
+            New-Item -ItemType Directory -Force -Path (Join-Path $script:F.Data 'gone-copy') | Out-Null
+            Set-Content -LiteralPath (Join-Path $script:F.Data 'gone-copy\report.md') -Value 'x' -Encoding utf8
+            $script:Stale = Get-CrewStale -StatePath $script:F.State -DataPath $script:F.Data `
+                                          -Liveness (New-Liveness 'live' @('live-old'))
+            $script:ById = @{}
+            foreach ($s in $script:Stale) { $script:ById[$s.id] = $s }
+        }
+
+        It 'names every unfinished, not-live record over a week old and nothing else' {
+            @($script:ById.Keys | Sort-Object) | Should -Be @('checkout-done', 'checkout-open', 'cleaned-up',
+                'gone-copy', 'kept-copy', 'no-path', 'parked')
+        }
+
+        It 'classes <id> as <class>' -TestCases @(
+            @{ id = 'gone-copy';     class = 'auto'; why = 'copy already gone from disk' }
+            @{ id = 'cleaned-up';    class = 'auto'; why = 'cleanup recorded' }
+            @{ id = 'checkout-done'; class = 'auto'; why = 'cleanup recorded' }
+            @{ id = 'kept-copy';     class = 'ask';  why = 'copy still on disk' }
+            @{ id = 'checkout-open'; class = 'ask';  why = 'checkout worker with no cleanup recorded' }
+            @{ id = 'no-path';       class = 'ask';  why = 'copy path could not be read' }
+            @{ id = 'parked';        class = 'ask';  why = 'parked on decision acme-a-decision - read its hold in the queue first' }
+        ) {
+            $script:ById[$id].class | Should -Be $class
+            $script:ById[$id].why   | Should -Be $why
+        }
+
+        It 'carries its evidence on each record' {
+            $g = $script:ById['gone-copy']
+            $g.copyOnDisk | Should -BeFalse
+            $g.hasReport  | Should -BeTrue
+            $g.tornDown   | Should -BeFalse
+            $g.ageDays    | Should -BeGreaterOrEqual 29
+            $script:ById['kept-copy'].copyOnDisk     | Should -BeTrue
+            $script:ById['kept-copy'].hasReport      | Should -BeFalse
+            $script:ById['checkout-open'].copyOnDisk | Should -BeNullOrEmpty -Because 'a checkout is not a copy'
+            $script:ById['parked'].waitingOn         | Should -Be 'acme-a-decision'
+        }
+
+        It 'writes nothing' {
+            Test-Path -LiteralPath $script:F.Archive | Should -BeFalse
+            (Import-CrewState -Path $script:F.State).workers.Count | Should -Be 12
+        }
+    }
+
+    It 'throws naming the read when liveness is unknown, and never answers an empty list' {
+        $w = @{}; Add-Record $w 'old'
+        $f = New-CrewFile $w
+        { Get-CrewStale -StatePath $f.State -DataPath $f.Data -Liveness (New-Liveness 'unknown') } |
+            Should -Throw '*could not be read, so no record is called stale - agent list failed in the fake*'
+    }
+
+    It 'reads herdr itself when no liveness is passed' {
+        Mock -ModuleName Crew Get-HerdrLiveness { New-Liveness 'unknown' }
+        $w = @{}; Add-Record $w 'old'
+        $f = New-CrewFile $w
+        { Get-CrewStale -StatePath $f.State -DataPath $f.Data } | Should -Throw '*agent list failed in the fake*'
+        Should -Invoke -ModuleName Crew Get-HerdrLiveness -Times 1 -Exactly
+    }
+
+    It 'reads the installation''s own crew.json and data when no paths are passed' {
+        $w = @{}; Add-Record $w 'old' -Worktree (Join-Path $TestDrive 'nowhere')
+        $f = New-CrewFile $w 'default-home'
+        $saved = $env:KINGSHAND_HOME
+        try {
+            $env:KINGSHAND_HOME = $f.Root
+            $s = Get-CrewStale -Liveness (New-Liveness)
+            $s.Count | Should -Be 1
+            $s[0].id | Should -Be 'old'
+            $r = Move-CrewToArchive -WorkerId 'old' -Reason 'copy gone' -Liveness (New-Liveness)
+            $r.archivePath | Should -Be $f.Archive
+        } finally {
+            if ($null -eq $saved) { Remove-Item Env:\KINGSHAND_HOME -ErrorAction SilentlyContinue } else { $env:KINGSHAND_HOME = $saved }
+        }
+    }
+
+    It 'returns one list at <count> stale records' -TestCases @(@{ count = 0 }, @{ count = 1 }, @{ count = 3 }) {
+        $w = @{}
+        for ($i = 0; $i -lt $count; $i++) { Add-Record $w "old-$i" }
+        Add-Record $w 'fresh' -Days 1
+        $f = New-CrewFile $w
+        $x = Get-CrewStale -StatePath $f.State -DataPath $f.Data -Liveness (New-Liveness)
+        $x -is [System.Collections.Generic.List[object]] | Should -BeTrue
+        $x.Count | Should -Be $count
+    }
+
+    Context 'moving a record' {
+        It 'moves one record into the archive with its reason and date, and out of crew.json' {
+            $w = @{}; Add-Record $w 'old'; Add-Record $w 'other'
+            $f = New-CrewFile $w
+            $r = Move-CrewToArchive -WorkerId 'old' -Reason 'cleanup recorded' -StatePath $f.State -Liveness (New-Liveness)
+            $r.id | Should -Be 'old'
+            $r.archivePath | Should -Be $f.Archive
+
+            $live = Import-CrewState -Path $f.State
+            $live.workers.ContainsKey('old')   | Should -BeFalse
+            $live.workers.ContainsKey('other') | Should -BeTrue
+            $a = Import-CrewArchive -ArchivePath $f.Archive
+            $a.workers['old'].archive_reason | Should -Be 'cleanup recorded'
+            $a.workers['old'].ticket         | Should -Be 'old' -Because 'the record moves whole'
+            # ConvertFrom-Json reads an ISO stamp back as a DateTime, so the read-back is that type.
+            $a.workers['old'].archived_at | Should -BeOfType [datetime]
+            $r.archivedAt | Should -Match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d'
+        }
+
+        It 'adds to an archive it already wrote, keeping what is there' {
+            $w = @{}; Add-Record $w 'one'; Add-Record $w 'two'
+            $f = New-CrewFile $w
+            $null = Move-CrewToArchive -WorkerId 'one' -Reason 'r1' -StatePath $f.State -Liveness (New-Liveness)
+            $null = Move-CrewToArchive -WorkerId 'two' -Reason 'r2' -StatePath $f.State -Liveness (New-Liveness)
+            @((Import-CrewArchive -ArchivePath $f.Archive).workers.Keys | Sort-Object) | Should -Be @('one', 'two')
+            (Import-CrewState -Path $f.State).workers.Count | Should -Be 0
+        }
+
+        It 'refuses an id already archived, and changes neither file' {
+            $w = @{}; Add-Record $w 'old'
+            $f = New-CrewFile $w
+            $null = Move-CrewToArchive -WorkerId 'old' -Reason 'first' -StatePath $f.State -Liveness (New-Liveness)
+            # The same id back in crew.json - a move that stopped after writing the archive.
+            Copy-Item -LiteralPath $f.State -Destination "$($f.State).bak"
+            $w2 = @{}; Add-Record $w2 'old'
+            @{ workers = $w2 } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $f.State -Encoding utf8
+            $stateBefore   = Get-Content -LiteralPath $f.State -Raw
+            $archiveBefore = Get-Content -LiteralPath $f.Archive -Raw
+            { Move-CrewToArchive -WorkerId 'old' -Reason 'second' -StatePath $f.State -Liveness (New-Liveness) } |
+                Should -Throw '*already in the archive*'
+            Get-Content -LiteralPath $f.State -Raw   | Should -Be $stateBefore
+            Get-Content -LiteralPath $f.Archive -Raw | Should -Be $archiveBefore
+        }
+
+        It 'refuses an id that reads live' {
+            $w = @{}; Add-Record $w 'busy-one'
+            $f = New-CrewFile $w
+            { Move-CrewToArchive -WorkerId 'busy-one' -Reason 'r' -StatePath $f.State -Liveness (New-Liveness 'live' @('busy-one')) } |
+                Should -Throw '*reads live*'
+            (Import-CrewState -Path $f.State).workers.ContainsKey('busy-one') | Should -BeTrue
+            Test-Path -LiteralPath $f.Archive | Should -BeFalse
+        }
+
+        It 'refuses any move while liveness cannot be read' {
+            $w = @{}; Add-Record $w 'old'
+            $f = New-CrewFile $w
+            { Move-CrewToArchive -WorkerId 'old' -Reason 'r' -StatePath $f.State -Liveness (New-Liveness 'unknown') } |
+                Should -Throw "*so worker 'old' was not moved - agent list failed in the fake*"
+            Test-Path -LiteralPath $f.Archive | Should -BeFalse
+        }
+
+        It 'refuses an id crew.json does not hold, and a move with no reason' {
+            $w = @{}; Add-Record $w 'old'
+            $f = New-CrewFile $w
+            { Move-CrewToArchive -WorkerId 'nobody' -Reason 'r' -StatePath $f.State -Liveness (New-Liveness) } |
+                Should -Throw "*'nobody' is not in*"
+            { Move-CrewToArchive -WorkerId 'old' -Reason '  ' -StatePath $f.State -Liveness (New-Liveness) } |
+                Should -Throw '*needs a reason*'
+        }
+
+        It 'refuses to write over a file at the archive path it did not write' {
+            $w = @{}; Add-Record $w 'old'
+            $f = New-CrewFile $w
+            Set-Content -LiteralPath $f.Archive -Value '{"somebody":"else"}' -Encoding utf8
+            { Move-CrewToArchive -WorkerId 'old' -Reason 'r' -StatePath $f.State -Liveness (New-Liveness) } |
+                Should -Throw '*not a crew archive this module wrote*'
+            Get-Content -LiteralPath $f.Archive -Raw | Should -Match 'somebody'
+            (Import-CrewState -Path $f.State).workers.ContainsKey('old') | Should -BeTrue
+        }
+
+        It 'refuses an archive that will not parse, rather than reading it as empty' {
+            $w = @{}; Add-Record $w 'old'
+            $f = New-CrewFile $w
+            Set-Content -LiteralPath $f.Archive -Value 'not json {' -Encoding utf8
+            { Move-CrewToArchive -WorkerId 'old' -Reason 'r' -StatePath $f.State -Liveness (New-Liveness) } |
+                Should -Throw '*could not be read as JSON*'
+            { Import-CrewArchive -ArchivePath $f.Archive } | Should -Throw '*not read as empty*'
+        }
+
+        It 'refuses an archive path that is crew.json itself' {
+            $w = @{}; Add-Record $w 'old'
+            $f = New-CrewFile $w
+            { Move-CrewToArchive -WorkerId 'old' -Reason 'r' -StatePath $f.State -ArchivePath $f.State -Liveness (New-Liveness) } |
+                Should -Throw '*is crew.json itself*'
+            (Import-CrewState -Path $f.State).workers.ContainsKey('old') | Should -BeTrue
+        }
+
+        It 'reads an absent archive as empty' {
+            (Import-CrewArchive -ArchivePath (Join-Path $TestDrive 'never-written.json')).workers.Count | Should -Be 0
+        }
+    }
+}

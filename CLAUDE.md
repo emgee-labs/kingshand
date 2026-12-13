@@ -154,6 +154,8 @@ asked for; `survey` is a curated answer to "what needs me" that only the user ev
 
 - `state\crew.json` - worker id to ticket, repo, stage, and which decision it parked on. Maintained
   via `bin\Crew.psm1`.
+- `state\crew-archive.json` - stale worker records moved out of `crew.json`, never deleted. Written
+  only by `Move-CrewToArchive`; `bin\Crew.psm1`'s header owns what is stale and what moves unasked.
 - The usage pulse owns no file at all. What it last said lives in the background job that is
   pulsing, for as long as that job runs, and the cost is one line a restarted session might have
   held back.
@@ -247,7 +249,7 @@ rather than trusting a list; a list here goes stale and has twice.
 | `bin\Herdr.psm1` | the only place that knows herdr's command line: start the server, make a pane, start a worker, read its state, prompt it, wait on it, notice it has stopped advancing, read its screen, answer a prompt, stop it, list and close its panes and workspaces - and `Get-HerdrLiveness`, the one liveness reader for a caller that decides rather than displays: live, none, or unknown with its evidence, and unknown never proceeds |
 | `bin\Ci.psm1` | whether a repository has any CI that could report a check, before a task is promised a wait for one |
 | `bin\ClaudeWorkspace.psm1` | writes a worktree's `settings.local.json` and pre-seeds folder trust, because no arguments can be passed to a worker - and for a worker in the project's own checkout, records, edits and restores that checkout's file, with `Stop-CheckoutWorker` as its cleanup |
-| `bin\Crew.psm1` | the crew.json model: create, load, add a worker, set a stage, point a worker at the decision it parked on, carry a session worker's ordered list of items, record a cleanup, query, save |
+| `bin\Crew.psm1` | the crew.json model: create, load, add a worker, set a stage, point a worker at the decision it parked on, carry a session worker's ordered list of items, record a cleanup, query, save, and list the stale records and move one to the archive |
 | `bin\Teardown.psm1` | worker cleanup as one command that finishes - agent, pane, workspace, copy, branch, record - and the leftover count and sweep for what earlier cleanups missed; its header owns the order and the safety rules |
 | `bin\CloseOut.psm1` | close-out after a forge merge: the merge call, the read-back of the pull request that is the only proof it merged, and `landed`, the closed item and the cleanup run only on that proof - `muster` owns when [rule:muster/merge-read-back] |
 | `bin\HandVerbs.psm1` | one call each for five runs of calls the skills spell out - dispatch and record, start a cold review and record the reviewer, steer and confirm, register a decision answered in the King's stead, close out read-only work - each stopping at the first step that fails and saying which steps ran |

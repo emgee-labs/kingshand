@@ -611,12 +611,32 @@ try {
     # first, then the ones recorded as working, then the ones waiting on approval, so the cap below
     # cuts the least urgent. A worker with no `over` answer is not over, so it is listed rather than
     # hidden.
+    #
+    # A STALE RECORD IS COUNTED ON ITS OWN LINE AND LEAVES THE LIVE-OR-NOT-FINISHED LIST. Crew.psm1's
+    # header owns what stale means and its two classes; this only counts them. Where they could not
+    # be read - liveness unknown above all - nothing is taken out of the list, so a worker is never
+    # hidden on a read nobody could take.
     $workers  = @($snap.crew.workers)
+    $staleIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $staleLine = ''
+    try {
+        Import-Module (Join-Path $PSScriptRoot 'Crew.psm1') -Force -ErrorAction Stop
+        $stale = Get-CrewStale -StatePath $StatePath -DataPath $DataPath
+        foreach ($s in $stale) { $null = $staleIds.Add("$($s.id)") }
+        if ($stale.Count -gt 0) {
+            $auto = @($stale | Where-Object { $_.class -eq 'auto' }).Count
+            $staleLine = ("  STALE-WORKERS: $($stale.Count) not live and over a week old - $auto auto, " +
+                          "$($stale.Count - $auto) ask. Get-CrewStale lists them, Move-CrewToArchive moves one.")
+        }
+    } catch {
+        $staleLine = '  STALE-WORKERS: unreadable, so none was set aside - ' + (Format-Fault $_.Exception.Message)
+    }
     $isLive   = { param($w) $w.live -eq $true }
     $isOver   = { param($w) (Get-Field $w 'over') -eq 'True' }
+    $isStale  = { param($w) -not (& $isLive $w) -and $staleIds.Contains("$($w.id)") }
     $rank     = { param($w)
         if (& $isLive $w) { 0 } elseif ("$($w.stage)" -in @('dispatched', 'implementing')) { 1 } else { 2 } }
-    $active   = @($workers | Where-Object { (& $isLive $_) -or -not (& $isOver $_) } |
+    $active   = @($workers | Where-Object { ((& $isLive $_) -or -not (& $isOver $_)) -and -not (& $isStale $_) } |
                   Sort-Object -Stable { & $rank $_ })
 
     # Projects: listed where something is live or waiting - a worker above, a hold on a decision of
@@ -695,9 +715,12 @@ try {
         $landed   = @($over | Where-Object { "$($_.stage)" -eq 'landed' }).Count
         $reported = @($over | Where-Object { "$($_.stage)" -eq 'reported' }).Count
         $failed   = $over.Count - $landed - $reported
+        $staleShown = @($workers | Where-Object { & $isStale $_ }).Count
+        $staleText  = if ($staleShown -gt 0) { "$staleShown stale, " } else { '' }
         Add-Line ("  Workers: $($workers.Count) recorded - $($active.Count) live or not finished, " +
-                  "$landed landed, $reported reported and $failed failed, none of them read live. " +
+                  "$staleText$landed landed, $reported reported and $failed failed, none of them read live. " +
                   "Get-CrewStatus lists them all.")
+        if ($staleLine) { Add-Line $staleLine }
         $script:ListCap = [Math]::Max($script:WorkerCap, @($active | Where-Object { & $isLive $_ }).Count)
         Add-BoundedList -Items @($active | ForEach-Object {
             $liveText = if ($null -eq $_.live) { 'liveness unknown' } elseif ($_.live) { 'live' } else { 'not live' }
@@ -751,6 +774,18 @@ try {
     $leftovers = Get-WorkerLeftovers -RegistryPath $RegistryPath -StatePath $StatePath -DataPath $DataPath
     $leftLine  = Format-WorkerLeftovers -Leftovers $leftovers
     if ($leftLine) { Add-Line ("  " + (Format-Fault $leftLine)) }
+    # The copies stale or archived records still hold, counted on their own line because the sweep
+    # never clears them - Teardown.psm1 owns why. Not sized here: the walk outlasts the hook.
+    $staleCopies = $leftovers.staleCopies
+    if ($null -eq $staleCopies) {
+        # Where the copies themselves could not be read, the LEFTOVERS line above already says so.
+        if ($null -ne $leftovers.copies -and $leftovers.staleCopiesError) {
+            Add-Line ('  STALE-COPIES: unreadable - ' + (Format-Fault "$($leftovers.staleCopiesError)"))
+        }
+    } elseif (@($staleCopies).Count -gt 0) {
+        Add-Line ("  STALE-COPIES: $(@($staleCopies).Count) held by stale records, never swept. " +
+                  'Get-WorkerLeftovers -MeasureSize sizes them.')
+    }
 } catch {
     Add-Line ("  LEFTOVERS: could not be counted - " + (Format-Fault $_.Exception.Message))
 }

@@ -453,3 +453,49 @@ Describe 'a session worker is one worker with its list of items' {
         @($s.crew.workers).Count | Should -Be 2
     }
 }
+
+# Records moved to the archive as stale - Crew.psm1's header owns that - are rows only when asked,
+# but their briefs were dispatched, so they never come back as un-dispatched work.
+Describe 'the archive in the snapshot' {
+    BeforeAll {
+        function New-ArchivedFixture {
+            param([Parameter(Mandatory)][string]$Name, [string]$ArchiveText)
+            $f = New-Fixture $Name
+            @{ workers = @{ 'live-one' = @{ ticket = 'live-one'; kind = 'adhoc'; repo = 'acme-web'; stage = 'gating' } } } |
+                ConvertTo-Json -Depth 8 | Set-Content -Path $f.State -Encoding utf8
+            $archive = Join-Path (Split-Path $f.State) 'crew-archive.json'
+            if ($PSBoundParameters.ContainsKey('ArchiveText')) {
+                Set-Content -Path $archive -Value $ArchiveText -Encoding utf8
+            } else {
+                @{ kind = 'kingshand-crew-archive'; workers = @{
+                    'old-one' = @{ ticket = 'T-0900'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'
+                                   archived_at = '2026-01-01T00:00:00Z'; archive_reason = 'copy gone' } } } |
+                    ConvertTo-Json -Depth 8 | Set-Content -Path $archive -Encoding utf8
+            }
+            New-WorkDirectory -Fixture $f -Id 'T-0900' -WithBrief | Out-Null
+            New-WorkDirectory -Fixture $f -Id 'old-one' -WithBrief | Out-Null
+            $f
+        }
+    }
+
+    It 'lists no archived record without -IncludeArchive, and none of its briefs as un-dispatched' {
+        $s = Get-Snapshot (New-ArchivedFixture 'archive-default')
+        @($s.crew.workers.id) | Should -Be @('live-one')
+        $s.crew.workers[0].archived | Should -BeFalse
+        $s.data.undispatchedCount | Should -Be 0 -Because 'an archived worker''s brief was dispatched'
+    }
+
+    It 'lists archived records as rows marked archived with -IncludeArchive' {
+        $f = New-ArchivedFixture 'archive-included'
+        $s = & $script:SnapshotScript -RegistryPath $f.Registry -DataPath $f.Data -StatePath $f.State -IncludeArchive
+        @($s.crew.workers | Sort-Object id | ForEach-Object id) | Should -Be @('live-one', 'old-one')
+        ($s.crew.workers | Where-Object id -eq 'old-one').archived | Should -BeTrue
+        ($s.crew.workers | Where-Object id -eq 'old-one').ticket   | Should -Be 'T-0900'
+    }
+
+    It 'says an archive it cannot read is unreadable, and still returns the rest' {
+        $s = Get-Snapshot (New-ArchivedFixture 'archive-broken' -ArchiveText '{"x":1}')
+        @($s.crew.workers.id) | Should -Be @('live-one')
+        @($s.diagnostics | Where-Object { $_ -like '`[archive`]*not a crew archive*' }).Count | Should -Be 1
+    }
+}
