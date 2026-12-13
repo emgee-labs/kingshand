@@ -386,8 +386,10 @@ Describe 'a reported worker is over, the same as a landed one' {
     It 'does not list the reported worker as live or not finished' {
         @($script:RepText -split "`r?`n" | Where-Object { $_ -match '^\s*- w-reported ' }).Count |
             Should -Be 0
-        @($script:RepText -split "`r?`n" | Where-Object { $_ -match '^\s*- w-ready ' }).Count |
-            Should -Be 1 -Because 'ready still means waiting on the merge'
+        # Named either way: on a full line where it reads live, or by id on the waiting line.
+        @($script:RepText -split "`r?`n" | Where-Object {
+            $_ -match '^\s*- w-ready ' -or $_ -match '^\s*Waiting on you, not read live - .*\bready: w-ready\b'
+        }).Count | Should -Be 1 -Because 'ready still means waiting on the merge'
     }
 
     It 'counts it beside the landed and failed ones' {
