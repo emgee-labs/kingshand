@@ -202,6 +202,30 @@ BeforeAll {
         }
         Add-Content -Path $Fixture.Registry -Encoding utf8 -Value @('', $Line, "      path: $Path")
     }
+
+    # A herdr that answers every call with one fixed text and exit code. Whether a worker gets a
+    # line of its own turns on liveness, so a case about the worker list reads it from one of these
+    # rather than from whatever herdr this machine is running.
+    function New-HerdrStandIn {
+        param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Answer, [int]$Exit = 0)
+        Import-Module (Join-Path $PSScriptRoot 'TestExecutable.psm1') -Force
+        $dir = Join-Path $TestDrive "herdr-$Name"
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $file = Join-Path $dir 'answer.txt'
+        Set-Content -LiteralPath $file -Value $Answer -Encoding utf8
+        $null = New-TestExecutable -Path (Join-Path $dir 'herdr') `
+            -Cmd @("type `"$file`"", "exit /b $Exit") -Sh @("cat '$file'", "exit $Exit")
+        $dir
+    }
+
+    function Get-DigestWithHerdr {
+        param([Parameter(Mandatory)]$Fixture, [Parameter(Mandatory)][string]$HerdrDir)
+        $saved = $env:PATH
+        try {
+            $env:PATH = $HerdrDir + [IO.Path]::PathSeparator + $env:PATH
+            Get-Digest $Fixture
+        } finally { $env:PATH = $saved }
+    }
 }
 
 # The digest script imports its modules with -Force in this process, and one case runs a copied
@@ -330,28 +354,13 @@ Describe 'a session with nothing recorded still gets a digest' {
 # are never printed.
 Describe 'a worker parked on a decision is not printed as a worker still working' {
     BeforeAll {
-        Import-Module (Join-Path $PSScriptRoot 'TestExecutable.psm1') -Force
         # One answer to every call: the server is running, both workers are in the agent list, and
         # each reads `idle` - a parked worker's turn has ended cleanly - with nothing on its screen.
-        $herdrDir = Join-Path $TestDrive 'herdr-parked'
-        New-Item -ItemType Directory -Force -Path $herdrDir | Out-Null
-        $answer = Join-Path $herdrDir 'answer.txt'
-        Set-Content -LiteralPath $answer -Encoding utf8 -Value (
+        $script:HerdrLive = New-HerdrStandIn 'parked' (
             '{"server":{"running":true,"status":"running","compatible":true},' +
-            '"agents":[{"name":"w-parked","agent_status":"idle"},{"name":"w-running","agent_status":"idle"}],' +
+            '"agents":[{"name":"w-parked","agent_status":"idle"},' +
+            '{"name":"w-running","agent_status":"idle"}],' +
             '"agent":{"name":"w-parked","agent_status":"idle"},"panes":[],"workspaces":[]}')
-        $null = New-TestExecutable -Path (Join-Path $herdrDir 'herdr') `
-            -Cmd @("type `"$answer`"", 'exit /b 0') -Sh @("cat '$answer'", 'exit 0')
-        $script:HerdrLive = $herdrDir
-
-        function Get-ParkedDigest {
-            param([Parameter(Mandatory)]$Fixture)
-            $saved = $env:PATH
-            try {
-                $env:PATH = $script:HerdrLive + [IO.Path]::PathSeparator + $env:PATH
-                Get-Digest $Fixture
-            } finally { $env:PATH = $saved }
-        }
 
         $script:Parked = New-Fixture 'parked'
         @{
@@ -361,7 +370,7 @@ Describe 'a worker parked on a decision is not printed as a worker still working
                 'w-running' = @{ ticket = 'T-1002'; kind = 'ticket'; repo = 'acme-api'; stage = 'implementing' }
             }
         } | ConvertTo-Json -Depth 10 | Set-Content -Path $script:Parked.State -Encoding utf8
-        $script:ParkedText = Get-ParkedDigest $script:Parked
+        $script:ParkedText = Get-DigestWithHerdr $script:Parked $script:HerdrLive
     }
 
     It 'names the decision the parked worker stopped on, on its own line' {
@@ -390,7 +399,7 @@ Describe 'a worker parked on a decision is not printed as a worker still working
     }
 
     It 'still renders without throwing, which is the whole contract of this script' {
-        { Get-ParkedDigest $script:Parked } | Should -Not -Throw
+        { Get-DigestWithHerdr $script:Parked $script:HerdrLive } | Should -Not -Throw
     }
 }
 
@@ -1637,15 +1646,8 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
         # held decision or the next paragraph of instructions is not what carries it over.
         $script:Headroom = 9000
 
-        Import-Module (Join-Path $PSScriptRoot 'TestExecutable.psm1') -Force
-        $herdrDir = Join-Path $TestDrive 'herdr-realistic'
-        New-Item -ItemType Directory -Force -Path $herdrDir | Out-Null
-        $answer = Join-Path $herdrDir 'answer.txt'
-        Set-Content -LiteralPath $answer -Encoding utf8 -Value ('{"server":{"running":false,"status":"stopped"},' +
-            '"agents":[],"panes":[],"workspaces":[]}')
-        $null = New-TestExecutable -Path (Join-Path $herdrDir 'herdr') `
-            -Cmd @("type `"$answer`"", 'exit /b 0') -Sh @("cat '$answer'", 'exit 0')
-        $script:HerdrStopped = $herdrDir
+        $script:HerdrStopped = New-HerdrStandIn 'realistic' (
+            '{"server":{"running":false,"status":"stopped"},"agents":[],"panes":[],"workspaces":[]}')
 
         function New-RealisticFixture {
             param([Parameter(Mandatory)][string]$Name, [int]$InstructionsChars = 4600)
@@ -1770,10 +1772,7 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
     # The cap on the full lines once cut every worker waiting on the King when liveness could not be
     # read, because the 26 recorded as working and the 217 stale ones then all kept full lines.
     It 'names every worker waiting on the King when liveness cannot be read' {
-        $brokenDir = Join-Path $TestDrive 'herdr-realistic-broken'
-        New-Item -ItemType Directory -Force -Path $brokenDir | Out-Null
-        $null = New-TestExecutable -Path (Join-Path $brokenDir 'herdr') `
-            -Cmd @('echo something herdr would never print', 'exit /b 3') -Sh @("echo 'something herdr would never print'", 'exit 3')
+        $brokenDir = New-HerdrStandIn 'realistic-broken' 'something herdr would never print' -Exit 3
         $f = New-RealisticFixture 'realistic-liveness-unknown'
         $saved = $env:PATH
         try {
@@ -2213,29 +2212,6 @@ Describe 'the leftovers line' {
 # case rather than by whatever this machine is running.
 Describe 'stale worker records get a line of their own' {
     BeforeAll {
-        Import-Module (Join-Path $PSScriptRoot 'TestExecutable.psm1') -Force
-
-        # A herdr that answers every call with one fixed text and exit code.
-        function New-HerdrStandIn {
-            param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Answer, [int]$Exit = 0)
-            $dir = Join-Path $TestDrive "herdr-$Name"
-            New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            $file = Join-Path $dir 'answer.txt'
-            Set-Content -LiteralPath $file -Value $Answer -Encoding utf8
-            $null = New-TestExecutable -Path (Join-Path $dir 'herdr') `
-                -Cmd @("type `"$file`"", "exit /b $Exit") -Sh @("cat '$file'", "exit $Exit")
-            $dir
-        }
-
-        function Get-DigestWithHerdr {
-            param([Parameter(Mandatory)]$Fixture, [Parameter(Mandatory)][string]$HerdrDir)
-            $saved = $env:PATH
-            try {
-                $env:PATH = $HerdrDir + [IO.Path]::PathSeparator + $env:PATH
-                Get-Digest $Fixture
-            } finally { $env:PATH = $saved }
-        }
-
         function New-StaleFixture {
             param([Parameter(Mandatory)][string]$Name)
             $f = New-Fixture $Name
