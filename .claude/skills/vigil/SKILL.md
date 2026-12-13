@@ -63,9 +63,9 @@ Nothing is guarded by these digits - the refusal compares the exact figure, neve
 Three things it never does. It never invents a percentage: where nothing could be read at all the
 line opens `usage unknown` and says nothing more confident than that - the Hand's own rule for any
 figure [rule:claude/say-only-what-is-established]. It never invents a phase: a
-worker whose phase cannot be worked out is reported as `phase not known` rather than guessed at or
-quietly dropped. And it never narrates: apart from the still-on line below, it never speaks when
-nothing has changed.
+stage it does not recognise is reported as `phase not known`, and a gate run it cannot read as
+`phase unreadable`, rather than guessed at or quietly dropped. And it never narrates:
+apart from the still-on line below, it never speaks when nothing has changed.
 
 **It takes no reading while no worker is running**, and the line says so -
 `usage not read while nothing runs - nothing running`. The number barely moves with nothing
@@ -80,6 +80,15 @@ not be read**, never a number and never `nothing running`, and it takes a readin
 may be spending. Where liveness cannot be read but the record holds no unfinished work, nothing
 kingshand dispatched can be running, so the line says `nothing running` and takes no reading.
 `Get-UsageRunning` in `bin\Usage.psm1` owns the join.
+
+**A worker still on its own work takes its phase from its own gate run, never from the stage it
+was dispatched at.** Nothing writes a worker's progress back to its record, so a record saying
+`dispatched` once had the pulse call a worker on its second review-gate park `starting`. While the
+record is at `dispatched` or `implementing`, the gate run on the worker's own branch decides:
+`running checks` or `checks parked on a decision` while a run is in progress, and `working` where
+its branch has no run in progress - a run that has finished is history, because the branch outlives
+it. **A gate that cannot be read says `phase unreadable`**, never the stage it replaces.
+Once the Hand has moved the record on, the record answers. `Get-WorkerPhrase` owns the mapping.
 
 ## The still-on line
 
