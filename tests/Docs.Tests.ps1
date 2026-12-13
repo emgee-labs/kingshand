@@ -8332,10 +8332,43 @@ Describe 'counsel splits the dialogue from the reading, and only the King starts
             -Phrase '**A wrong decomposition is expensive in a way a slow one is not.**'
         Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
             -Phrase ('**The requirement ledger** - every requirement the worker read, each one marked ' +
-                     'as covered by a named task, judged ambiguous, or assumed with the assumption ' +
-                     'written out.')
+                     'as covered by a named task, judged ambiguous, or assumed with the number of its ' +
+                     'row in the assumption table.')
         Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
             -Phrase 'A requirement missing from the ledger is a requirement nobody read'
+    }
+
+    # A breakdown compared side by side with another tool's framed a locally recorded fact as an
+    # open question blocking a ticket; the other tool checked its assumptions against the records
+    # first and found it. The table, the check, carrying on, and the guard against growing into an
+    # implementation plan are the four parts of that habit, so each is pinned.
+    It 'records unsettled points in a checked assumption table and carries on' {
+        Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
+            -Phrase ('**Wherever the reading meets a point the story, the ticket and the King''s settled ' +
+                     'answers leave open, the worker records it as a row in one numbered table: the ' +
+                     'point, the assumption made, the record checked - or "none found" - and whether ' +
+                     'it blocks a ticket or can be carried.**')
+        Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
+            -Phrase ('The ledger holds what the story says; the table is the assumed side and nothing ' +
+                     'else')
+        Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
+            -Phrase '**Check the project''s own records before assuming anything.**'
+        Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
+            -Phrase ('looks for the answer in that project''s rules and criteria files, its earlier ' +
+                     'reports and recorded decisions, and the code itself, and names the record that ' +
+                     'settled or informed the point.')
+        Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
+            -Phrase '**An assumption a record already answers is not an assumption**'
+        Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
+            -Phrase '**Carry on past a row that can be carried; do not stop on it.**'
+        Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
+            -Phrase ('is put to the King as one of this skill''s ordinary questions before any ticket ' +
+                     'it blocks is filed.')
+        Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
+            -Phrase '**The table is a record, not a stage.**'
+        Assert-Phrase -Text $script:CounselText -Where 'the counsel skill' `
+            -Phrase ('an analysis that grows into a long implementation plan has stopped being a set ' +
+                     'of tickets the King can file.')
     }
 
     It 'sends an unsettled ambiguity to the decision owner instead of settling it' {
