@@ -139,7 +139,8 @@ So, in order:
    `git fetch origin`, then **fast-forward local `main` to `origin/main` and local `dev` to
    `origin/dev`, both fast-forward only.** On the branch the checkout has open, that is
    `git merge --ff-only origin/<branch>`; the other is moved without switching to it, with
-   `git fetch origin <branch>:<branch>`, which git refuses for anything but a fast-forward.
+   `git fetch origin <branch>:<branch>`, which git refuses for anything but a fast-forward. With
+   neither open, move both that way.
 
 **Never merge `main` or a release tag back into `dev`.** `dev` already holds everything `main`
 does, and a merge back gives the local `dev` commits GitHub's `dev` never has, so the next pull
