@@ -7869,6 +7869,19 @@ Describe 'the default branch and the integration branch are two things' {
     }
 }
 
+# The repository is public, and the gate's Testing evidence carried local temporary paths into
+# pull request bodies. `minimal` is the appendix mode that leaves Testing and Pipeline out;
+# `collapsed` still publishes them. Matched as a literal run of this repository's own lines,
+# never parsed, like the review guidance pin below.
+Describe 'the review gate keeps its test evidence out of pull request bodies' {
+    It 'sets the pull request appendix to minimal' {
+        $yaml = Join-Path $script:Root '.no-mistakes.yaml'
+        $raw  = (Get-Content -LiteralPath $yaml -Raw) -replace "`r`n", "`n"
+        $raw.Contains("`npr:`n  base_branch: dev`n  appendix: minimal`n") |
+            Should -BeTrue -Because 'any other appendix mode publishes the Testing evidence'
+    }
+}
+
 # The review gate's test-quality rule and statute's "Prose rules need tests" disagree about the
 # pins in this file, and the gate raised that as a decision on change after change, answered the
 # same way every time. The guidance in `.no-mistakes.yaml` settles it, so deleting the guidance
@@ -7882,14 +7895,6 @@ Describe 'the review gate is told the prose pins in Docs.Tests.ps1 are the conve
         $script:GateYaml = Join-Path $script:Root '.no-mistakes.yaml'
         $script:GateRaw  = (Get-Content -LiteralPath $script:GateYaml -Raw) -replace "`r`n", "`n"
         $script:GateText = Get-DocText $script:GateYaml
-    }
-
-    # The repository is public, and the gate's Testing evidence carried local temporary paths
-    # into pull request bodies. `minimal` is the mode that leaves Testing and Pipeline out;
-    # `collapsed` still publishes them. Matched as a literal run of lines, like the block below.
-    It 'keeps the gate Testing and Pipeline sections out of pull request bodies' {
-        $script:GateRaw.Contains("`npr:`n  base_branch: dev`n  appendix: minimal`n") |
-            Should -BeTrue -Because 'any other appendix mode publishes the Testing evidence'
     }
 
     It 'scopes a review instruction to tests/Docs.Tests.ps1' {
