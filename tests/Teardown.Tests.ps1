@@ -1443,6 +1443,17 @@ Describe 'Get-WorkerLeftovers, Format-WorkerLeftovers and Invoke-WorkerSweep' {
             Test-Path -LiteralPath $old | Should -BeTrue
         }
 
+        # The digest tells the King to run -MeasureSize, and with nothing stale it must answer zero
+        # rather than throw: no copies hold no bytes.
+        It 'sizes no stale copies as zero bytes rather than failing' {
+            $null = New-WorkerCopy $script:F 'w-fresh' -Stage 'ready' -Push
+
+            $l = Get-WorkerLeftovers @script:Paths -MeasureSize
+            @($l.staleCopies).Count | Should -Be 0
+            $l.staleBytes | Should -Be 0
+            $l.staleCopiesError | Should -Be ''
+        }
+
         It 'counts the copy of a record moved to the archive' {
             $old = New-WorkerCopy $script:F 'w-archived' -Stage 'dispatched' -Push
             Set-RecordAge $script:F 'w-archived' 20

@@ -1008,7 +1008,10 @@ function Get-WorkerLeftovers {
         if (-not $staleError) { $staleError = 'the copies could not be read - see .problems' }
     } elseif (-not $staleError) {
         $staleList = [object[]]$staleCopies.ToArray()
-        if ($MeasureSize -and @($staleList | Where-Object { $null -eq $_.bytes }).Count -eq 0) {
+        # No stale copies at all sums to 0: Measure-Object over nothing hands back no Sum to read.
+        if ($MeasureSize -and $staleList.Count -eq 0) {
+            $staleBytes = [long]0
+        } elseif ($MeasureSize -and @($staleList | Where-Object { $null -eq $_.bytes }).Count -eq 0) {
             $staleBytes = [long](($staleList | Measure-Object -Property bytes -Sum).Sum)
         }
     }
