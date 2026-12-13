@@ -11864,3 +11864,46 @@ Describe 'a change is reviewed cold before it leaves the machine' {
             -Phrase '- `data\<id>\review-request.md` and `data\<id>\review-result.md` - a helper''s request for its cold review and the result handed back'
     }
 }
+
+Describe 'the Hand''s short verbs are named where each sequence is spelled out' {
+    It 'lists the module in the Tooling table' {
+        Assert-Phrase -Text (Get-HandSection 'Tooling') -Where 'the CLAUDE.md tooling table' `
+            -Phrase ('| `bin\HandVerbs.psm1` | one call each for five runs of calls the skills spell out - ' +
+                     'dispatch and record, start a cold review and record the reviewer, steer and ' +
+                     'confirm, register a decision answered in the King''s stead, close out read-only ' +
+                     'work - each stopping at the first step that fails and saying which steps ran |')
+    }
+
+    It 'muster names each verb at the step it runs, with what it refuses' {
+        $s4 = Get-MusterStep 'Step 4'
+        Assert-Phrase -Text $s4 -Where 'muster Step 4' `
+            -Phrase ('**`Start-RecordedWorker` in `bin\HandVerbs.psm1` runs this as one call** - ' +
+                     'Step 2''s brief index, the dispatch, the record or re-record, `tasks-axi start` ' +
+                     'and, while the King is away, the journal entry - and stops at the first step that ' +
+                     'fails, naming it and the steps that ran.')
+        Assert-Phrase -Text $s4 -Where 'muster''s cold review' `
+            -Phrase ('**`Start-RecordedColdReview -Worker "<id>" -RepoPath "<repo>"` from ' +
+                     '`bin\HandVerbs.psm1` makes the call above and that record in one**, reading the ' +
+                     'base recorded for the helper.')
+        Assert-Phrase -Text (Get-MusterStep 'Step 6') -Where 'muster Step 6' `
+            -Phrase ('**`Send-ConfirmedSteer` from `bin\HandVerbs.psm1` sends it and reads the screen ' +
+                     'back in one call**, refusing a non-empty box exactly as the send does. `landed` on ' +
+                     'its result means the worker was seen working; anything else is the answer not ' +
+                     'landing yet - run the wait above before arming.')
+        Assert-Phrase -Text (Get-MusterStep 'Step 7') -Where 'muster Step 7' `
+            -Phrase ('**`Complete-ReadOnlyCloseOut` from `bin\HandVerbs.psm1` runs this close-out as one ' +
+                     'call** - Step 6''s report index and backlog link, `reported`, the closed item, Step ' +
+                     '8b''s cleanup and the away journal - and refuses work whose branch carries a commit. ' +
+                     'It always closes the item, so it is the call only where `decree` holds nothing open on it.')
+    }
+
+    It 'decree names the verb for the in-stead row and leaves the decision with petition' {
+        Assert-Phrase -Text (Get-DocText (Join-Path $script:Root '.claude\skills\decree\SKILL.md')) -Where 'the decree skill' `
+            -Phrase ('**`Register-SteadDecision` in `bin\HandVerbs.psm1` runs the in-stead row as one ' +
+                     'call**, in its order, then the away journal''s `decided` entry with its mandatory ' +
+                     'basis. It decides nothing: whether the decision may be answered at all is ' +
+                     '`petition`''s, settled before the call. It is not the wrapper refused above - it adds no ' +
+                     'verb `tasks-axi` lacks, only runs `add`, `hold`, `block` and `done` - and this skill ' +
+                     'still owns the reason and note wording it fills in.')
+    }
+}

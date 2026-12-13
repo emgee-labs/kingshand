@@ -1323,6 +1323,11 @@ Set-Location $env:KINGSHAND_HOME
 tasks-axi start "<id>"
 ```
 
+**`Start-RecordedWorker` in `bin\HandVerbs.psm1` runs this as one call** - Step 2's brief index,
+the dispatch, the record or re-record, `tasks-axi start` and, while the King is away, the journal
+entry - and stops at the first step that fails, naming it and the steps that ran. Its warnings
+come back in `.warnings`, to relay as below.
+
 **The worker id is now chosen, not discovered.** It is the `-Name` you passed, and `$r.id` gives
 it back so the recording above does not change shape. There is no before-and-after listing to diff
 and nothing to look up: use `$r.id` and never invent a second identifier for the same worker.
@@ -1510,8 +1515,10 @@ expected, because a reviewer raises no pull request. `$c.line` says what happene
 means the skip and its reason are recorded where the helper's wait reads them, and there is nothing
 more to do. **`DISPATCHED`** means a reviewer is running as `<id>-review`: record it from
 `$c.dispatch` exactly as any worker is recorded above, with no backlog item of its own, and arm
-`Watch.ps1 worker <id>-review`. When it settles with its report written, hand the findings back to
-the helper waiting on them:
+`Watch.ps1 worker <id>-review`. **`Start-RecordedColdReview -Worker "<id>" -RepoPath "<repo>"`
+from `bin\HandVerbs.psm1` makes the call above and that record in one**, reading the base
+recorded for the helper. When it settles with its report written, hand the findings back to the
+helper waiting on them:
 
 ```powershell
 Complete-ColdReview -Worker "<id>" -Project "<project>"
@@ -1942,6 +1949,10 @@ Send-HerdrPrompt -Name "<worker id>" -Text "<the decision, and the reason for it
 Read-HerdrAgent -Name "<worker id>" -Lines 20
 Wait-HerdrAgent -Name "<worker id>" -Until 'working' -TimeoutMs 120000
 ```
+
+**`Send-ConfirmedSteer` from `bin\HandVerbs.psm1` sends it and reads the screen back in one
+call**, refusing a non-empty box exactly as the send does. `landed` on its result means the worker
+was seen working; anything else is the answer not landing yet - run the wait above before arming.
 
 `rally` owns the steer itself [rule:rally/steer] and says why an unchecked one is not a steer at
 all. Three things
@@ -2505,7 +2516,10 @@ Save-CrewState -State $s -Path $env:KINGSHAND_HOME\state\crew.json
 delivers only a report and no commits - an investigation, a diagnosis, an analysis - has nothing to
 land either, so it takes the `review-only` row above rather than its project's own: relay the
 findings, set `reported`, close the backlog item unless `decree` holds it, then Step 8b. Never set
-`landed` for one - nothing was merged.
+`landed` for one - nothing was merged. **`Complete-ReadOnlyCloseOut` from `bin\HandVerbs.psm1`
+runs this close-out as one call** - Step 6's report index and backlog link, `reported`, the closed
+item, Step 8b's cleanup and the away journal - and refuses work whose branch carries a commit. It
+always closes the item, so it is the call only where `decree` holds nothing open on it.
 <!-- rule:muster/read-only-investigation-closeout -->
 
 Step 8 is local merging, which push-capable work never does. Sending a `direct-PR` or
