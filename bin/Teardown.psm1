@@ -1463,9 +1463,12 @@ function Start-WorkerRelaunch {
 #            No run of its own to end - no binding, never gated, or a bound run that reads as no
 #            run - is recorded, and the pause carries on.
 #   custody  Whenever a run is bound to the branch, whatever it read as: `axi sync --check`, asked
-#            again only after an abort. custody_returned with relation equal is already safe. Only
-#            blocked_pipeline_owned_recoverable is recovered; any other answer stops here, because
-#            moving a branch nobody understood is how commits are lost. No bound run skips it.
+#            again only after an abort. custody_returned with relation equal is already safe, and so
+#            is user_owned with relation equal - the branch already holds the gate's head, so there is
+#            nothing to recover and the record says so. Only blocked_pipeline_owned_recoverable is
+#            recovered; any other answer - user_owned with any relation but equal among them - stops
+#            here, because moving a branch nobody understood is how commits are lost. No bound run
+#            skips it.
 #   rescue   Before recovering, the gate's own head is saved to a refs/gate/ ref with
 #            Save-WatchGateRescue, so the commits are reachable from the repository even if the
 #            recover is refused.
@@ -1598,6 +1601,9 @@ function Suspend-Worker {
         if (Test-PauseCustodyReturned $c) {
             $custodyNote = 'already back with the copy - custody_returned, equal'
             & $done 'custody' "the branch is $custodyNote"
+        } elseif ($c.safety -eq 'user_owned' -and $c.relation -eq 'equal') {
+            $custodyNote = 'nothing to recover - the branch reads user_owned, equal'
+            & $done 'custody' "the branch already holds the gate's head - $custodyNote"
         } elseif ($c.safety -eq 'blocked_pipeline_owned_recoverable') {
             & $done 'custody' "the gate still holds commits of this branch ($(Format-PauseCustody $c))"
 

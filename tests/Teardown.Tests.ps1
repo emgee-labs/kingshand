@@ -1921,6 +1921,59 @@ branch_sync:
         $script:Herdr.stops.Count | Should -Be 0
     }
 
+    It 'carries on to the stop when the branch is already user owned and equal, with nothing to recover' {
+        $gateHead = 'c' * 40
+        $script:Gate.readings.Enqueue((New-GateReading -RunStatus 'running'))
+        $script:Gate.readings.Enqueue((New-GateReading -RunStatus 'cancelled'))
+        $script:Gate.checks.Enqueue((New-SyncAnswer 'blocked_pipeline_owned_active' 'equal' $gateHead))
+        $script:Gate.checks.Enqueue((New-SyncAnswer 'user_owned' 'equal' $gateHead))
+
+        $r = & $script:Suspend
+
+        $r.outcome | Should -Be 'paused'
+        $r.failedStep | Should -Be ''
+        @($r.steps | ForEach-Object { $_.step }) | Should -Be @('read', 'gate', 'custody', 'stop', 'pane', 'record')
+        ($r.steps | Where-Object step -eq 'custody').detail | Should -BeLike '*nothing to recover*user_owned, equal*'
+        $script:Gate.calls | Should -Be @('axi sync --check', 'axi abort --run 01RUN', 'axi sync --check')
+        $script:Gate.rescues.Count | Should -Be 0
+        $script:Herdr.stops | Should -Be @('w-pause')
+        @($script:Herdr.panes).Count | Should -Be 0
+        (Get-Content -LiteralPath $r.record -Raw).Contains('- Gate commits: nothing to recover - the branch reads user_owned, equal') |
+            Should -BeTrue
+        (Import-CrewState -Path $script:F.state).workers['w-pause'].stage | Should -Be 'paused'
+    }
+
+    It 'still moves nothing when the branch is user owned but <relation>' -ForEach @(
+        @{ relation = 'behind' }
+        @{ relation = 'ahead' }
+        @{ relation = 'diverged' }
+    ) {
+        $script:Gate.readings.Enqueue((New-GateReading -RunStatus 'cancelled'))
+        $script:Gate.checks.Enqueue((New-SyncAnswer 'user_owned' $relation ('d' * 40)))
+
+        $r = & $script:Suspend
+
+        $r.outcome | Should -Be 'failed'
+        $r.failedStep | Should -Be 'custody'
+        ($r.steps | Where-Object step -eq 'custody').detail | Should -BeLike "*safety user_owned, relation $relation*nothing was moved*"
+        $script:Gate.calls | Should -Not -Contain 'axi sync --recover'
+        $script:Herdr.stops.Count | Should -Be 0
+        Test-Path -LiteralPath $script:Record | Should -BeFalse
+    }
+
+    It 'reads a user owned answer with no relation as unreadable, never as equal' {
+        $script:Gate.readings.Enqueue((New-GateReading -RunStatus 'running'))
+        $script:Gate.readings.Enqueue((New-GateReading -RunStatus 'cancelled'))
+        $script:Gate.checks.Enqueue((New-SyncAnswer 'blocked_pipeline_owned_active' 'equal'))
+        $script:Gate.checks.Enqueue((New-SyncAnswer 'user_owned' ''))
+
+        $r = & $script:Suspend
+
+        $r.failedStep | Should -Be 'custody'
+        ($r.steps | Where-Object step -eq 'custody').detail | Should -BeLike '*could not be read*relation is missing*'
+        $script:Herdr.stops.Count | Should -Be 0
+    }
+
     It 'reads a custody answer it cannot decode as unreadable, never as a state' {
         $script:Gate.readings.Enqueue((New-GateReading -RunStatus 'running'))
         $script:Gate.readings.Enqueue((New-GateReading -RunStatus 'cancelled'))
