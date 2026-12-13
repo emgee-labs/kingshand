@@ -656,6 +656,8 @@ Describe 'Get-CrewStale and Move-CrewToArchive' {
             $s[0].id | Should -Be 'old'
             $r = Move-CrewToArchive -WorkerId 'old' -Reason 'copy gone' -Liveness (New-Liveness)
             $r.archivePath | Should -Be $f.Archive
+            Get-CrewArchivePath | Should -Be $f.Archive
+            (Import-CrewArchive).workers.ContainsKey('old') | Should -BeTrue
         } finally {
             if ($null -eq $saved) { Remove-Item Env:\KINGSHAND_HOME -ErrorAction SilentlyContinue } else { $env:KINGSHAND_HOME = $saved }
         }
@@ -730,6 +732,14 @@ Describe 'Get-CrewStale and Move-CrewToArchive' {
             { Move-CrewToArchive -WorkerId 'old' -Reason 'r' -StatePath $f.State -Liveness (New-Liveness 'unknown') } |
                 Should -Throw "*so worker 'old' was not moved - agent list failed in the fake*"
             Test-Path -LiteralPath $f.Archive | Should -BeFalse
+        }
+
+        It 'reads herdr itself when no liveness is passed, and refuses on what it reads' {
+            Mock -ModuleName Crew Get-HerdrLiveness { New-Liveness 'live' @('old') }
+            $w = @{}; Add-Record $w 'old'
+            $f = New-CrewFile $w
+            { Move-CrewToArchive -WorkerId 'old' -Reason 'r' -StatePath $f.State } | Should -Throw '*reads live*'
+            Should -Invoke -ModuleName Crew Get-HerdrLiveness -Times 1 -Exactly
         }
 
         It 'refuses an id crew.json does not hold, and a move with no reason' {
