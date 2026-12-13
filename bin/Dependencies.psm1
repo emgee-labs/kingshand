@@ -16,7 +16,7 @@ Set-StrictMode -Version Latest
 #   protocol    herdr only - the protocol the pinned version speaks
 #   sha256      herdr only - the digest of each platform's download, keyed by herdr's platform name
 #
-# Three readers, and none of them writes anything:
+# Three readers, and none of them writes anything that outlasts the call:
 #
 #   Get-DependencyPinStatus   pinned against installed, for install.ps1 to report and to sync
 #   Get-DependencyPinReport   pinned against latest published, for the maintainers' weekly refresh
