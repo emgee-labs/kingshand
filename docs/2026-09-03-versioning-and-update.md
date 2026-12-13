@@ -135,6 +135,25 @@ So, in order:
 2. Merge `dev` into `main` the way you already do.
 3. Tag the merge commit on `main` with `v` and the version from the file: `git tag v0.1.0`, then
    `git push origin v0.1.0`.
+4. Once the tag is pushed, bring the local checkout's `main` and `dev` up to the remote's:
+   `git fetch origin`, then **fast-forward local `main` to `origin/main` and local `dev` to
+   `origin/dev`, both fast-forward only.** On the branch the checkout has open, that is
+   `git merge --ff-only origin/<branch>`; the other is moved without switching to it, with
+   `git fetch origin <branch>:<branch>`, which git refuses for anything but a fast-forward. With
+   neither open, move both that way. Then check each:
+   `git rev-list --count origin/<branch>..<branch>` must print 0. `git merge --ff-only` does not
+   refuse a branch that is only ahead of the remote - it says "Already up to date" - so a local
+   branch holding commits the remote lacks counts as a refused fast-forward too.
+
+**Never merge `main` or a release tag back into `dev`.** `dev` already holds everything `main`
+does, and a merge back gives the local `dev` commits GitHub's `dev` never has, so the next pull
+cannot fast-forward and the gap grows with every release. **A refused fast-forward is reported
+as a divergence, and nothing is merged** - no merge, rebase or reset to make it go through. The
+branch stays where it was until somebody decides what the extra commits are. Read git's message
+before calling it that: git also refuses when the branch is open in another worktree, or when
+uncommitted changes would be overwritten, and either is reported as what it is, not as a
+divergence - nothing is merged for those either. Measured once at 40 commits on the local `dev`
+that GitHub's did not have, and a local `main` 399 commits behind.
 
 The tag name is `v` plus the version in `VERSION`, and the two must agree: `/update` reads the
 version out of the release's own `VERSION` file rather than off the tag name, and a tag whose file
@@ -150,7 +169,8 @@ Narrowing what counts fixes that everywhere, where a git setting would only fix 
 had been configured.
 
 Nothing automates any of this, deliberately. A release is a judgement about whether the work is
-ready, and the only mechanical part - the tag - is one command in a procedure that already exists.
+ready, and the mechanical parts - the tag and the fast-forwards after it - are a few commands in
+a procedure that already exists.
 
 ## What a future change must not undo
 

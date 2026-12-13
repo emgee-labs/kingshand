@@ -27,8 +27,8 @@
 
   The RE-ARM section is the one that is about what ISN'T there. A background job belongs to the
   session that armed it, so a restart takes the usage pulse and every review-surface poll with it
-  while the things they were watching carry on - and both failures are invisible by construction.
-  A changed-only pulse that has stopped reads exactly like a pulse with nothing to say, and a
+  while the things they were watching carry on - and neither failure shows at once. A pulse that
+  has stopped reads like one with nothing to say until an hour passes with no still-on line, and a
   surface whose poll is gone reads exactly like a King who has not answered yet. Nothing about
   either is visible in the fleet, which is why they are printed rather than left to be remembered.
 
@@ -144,9 +144,11 @@ if (-not $LavishStatePath) {
 $script:Lines    = [System.Collections.Generic.List[string]]::new()
 $script:DefaultListCap = 25
 $script:ListCap  = $script:DefaultListCap
-# Workers are capped tighter than other lists, because each line is long and the ones past the cap
-# are the least urgent: the list is sorted live first, then recorded as working, then waiting. A
-# live worker is never cut, because Recovery re-arms a watch on every live worker this list names.
+# Workers given a full line are capped tighter than other lists, because each line is long and the
+# ones past the cap are the least urgent: the list is sorted live first, then recorded as working,
+# then waiting. A live worker is never cut, because Recovery re-arms a watch on every live worker
+# this list names. Only a worker read live or one whose liveness is unknown gets a full line - the
+# Workers block below owns the rest.
 $script:WorkerCap = 8
 
 # THE HARNESS'S INLINE LIMIT, AND THE NUMBER THIS WHOLE DIGEST IS BUILT AROUND. Claude Code caps a
@@ -573,9 +575,9 @@ try {
     if ($afk.present) {
         $since = if ($afk.since) { ' (since: ' + $afk.since + ')' } else { '' }
         Add-Line "  AWAY: a regency is in force$since - load ``regency``. The King is not at the machine."
-        Add-Line ('        Batch everything that does not need them, answer a worker''s prompt only on a ' +
-                  'personal project and inside its brief - on an office project it waits - and a ' +
-                  'decision a worker wrote into its report is decided under `petition`.')
+        Add-Line ('        Batch everything that does not need them; answer a prompt only on a personal ' +
+                  'project and inside its brief - on an office project it waits; a report''s ' +
+                  'decision is decided under `petition`.')
         if ($afk.problem) {
             Add-Line ('        NO JOURNAL: ' + (Format-Fault $afk.problem) +
                       ' Nothing can be recorded for this away period until that is fixed.')
@@ -605,19 +607,73 @@ try {
     # A worker is live or waiting when herdr reads it live, or when its stage is not over - whatever
     # its liveness, so unknown is never read as dead: `dispatched` and `implementing` are recorded as
     # working, which a
-    # worker that is not live needs `rally` for, and `gating`, `ready` and `paused` wait on the King.
+    # worker that is not live needs `rally` for, `gating` and `ready` wait on the King, and `paused`
+    # waits on a relaunch.
     # Test-CrewStageOver in bin\Crew.psm1 owns which stages are over - `landed`, `failed` and
     # `reported` - and the snapshot carries its answer on each worker as `over`. Live ones come
     # first, then the ones recorded as working, then the ones waiting on approval, so the cap below
-    # cuts the least urgent. A worker with no `over` answer is not over, so it is listed rather than
-    # hidden.
+    # cuts the least urgent of the full lines. A worker with no `over` answer is not over, so it is
+    # listed rather than hidden.
+    #
+    # A STALE RECORD IS COUNTED ON ITS OWN LINE AND LEAVES THE LIVE-OR-NOT-FINISHED LIST. Crew.psm1's
+    # header owns what stale means and its two classes; this only counts them. Where they could not
+    # be read - liveness unknown above all - nothing is taken out of the list, so a worker is never
+    # hidden on a read nobody could take.
     $workers  = @($snap.crew.workers)
+    $staleIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $staleLine = ''
+    $script:StaleUnreadable = $false
+    try {
+        Import-Module (Join-Path $PSScriptRoot 'Crew.psm1') -Force -ErrorAction Stop
+        $stale = Get-CrewStale -StatePath $StatePath -DataPath $DataPath
+        foreach ($s in $stale) { $null = $staleIds.Add("$($s.id)") }
+        if ($stale.Count -gt 0) {
+            $auto = @($stale | Where-Object { $_.class -eq 'auto' }).Count
+            $staleLine = ("  STALE-WORKERS: $($stale.Count) not live and over a week old - $auto auto, " +
+                          "$($stale.Count - $auto) ask. Get-CrewStale lists them, Move-CrewToArchive moves one.")
+        }
+    } catch {
+        # Named in a few words rather than quoted: the digest is built to a fixed limit with little
+        # room left, and Get-CrewStale gives the full reason to whoever runs it. The liveness
+        # refusal is Crew.psm1's own sentence, so it is told apart by its own opening words.
+        $what = if ("$($_.Exception.Message)".StartsWith('Whether any worker is live could not be read')) {
+            'liveness unknown' } else { 'read failed' }
+        $staleLine = "  STALE-WORKERS: unreadable ($what) - none set aside; Get-CrewStale says why."
+        $script:StaleUnreadable = $true
+    }
     $isLive   = { param($w) $w.live -eq $true }
     $isOver   = { param($w) (Get-Field $w 'over') -eq 'True' }
+    $isStale  = { param($w) -not (& $isLive $w) -and $staleIds.Contains("$($w.id)") }
     $rank     = { param($w)
         if (& $isLive $w) { 0 } elseif ("$($w.stage)" -in @('dispatched', 'implementing')) { 1 } else { 2 } }
-    $active   = @($workers | Where-Object { (& $isLive $_) -or -not (& $isOver $_) } |
+    $active   = @($workers | Where-Object { ((& $isLive $_) -or -not (& $isOver $_)) -and -not (& $isStale $_) } |
                   Sort-Object -Stable { & $rank $_ })
+
+    # ONLY A WORKER THAT IS LIVE OR WAITING ON THE KING IS NAMED, AND ONE READ NOT LIVE WHILE STILL
+    # RECORDED AS WORKING IS COUNTED. The second kind is neither live nor waiting on him: it is
+    # `rally`'s to reconcile, and Get-CrewStatus names every one when that work starts. Printed in
+    # full they were the bulk of the list and pushed the workers waiting on his approval past the
+    # cap, which is the one thing this list must never do. Only a read that ran can say not live -
+    # a worker recorded as working whose liveness is unknown keeps its full line.
+    #
+    # A worker waiting on the King - `gating` or `ready` - that is not read live is named by id on one
+    # line rather than one line each: what it waits on is its stage, the same for all of them, and the
+    # id is what he answers to. Naming it hides nobody, so it is named there whether or not liveness
+    # could be read, and the cap on the full lines can never cut it. Any other unfinished stage,
+    # `paused` among them, waits on a relaunch rather than on him, so it keeps its full line.
+    #
+    # NOT LIVE IS TRUSTED ONLY WHERE LIVENESS WAS READ. The snapshot reads a herdr that answered
+    # nothing usable as no live agents, so its `live` is false either way; Get-CrewStale above asks
+    # the one liveness reader that tells the two apart. Where that read failed, a worker recorded as
+    # working keeps its full line rather than being counted, so an unknown read hides nobody.
+    $isWorking  = { param($w) "$($w.stage)" -in @('dispatched', 'implementing') }
+    $isAwaiting = { param($w) "$($w.stage)" -in @('gating', 'ready') }
+    $notLive    = { param($w) $w.live -eq $false -and -not $script:StaleUnreadable }
+    $stalled    = @($active | Where-Object { (& $notLive $_) -and (& $isWorking $_) })
+    $awaiting   = @($active | Where-Object { -not (& $isLive $_) -and (& $isAwaiting $_) })
+    $fullLine   = @($active | Where-Object {
+        -not (((& $notLive $_) -and (& $isWorking $_)) -or (-not (& $isLive $_) -and (& $isAwaiting $_))) })
+    $named      = @($fullLine) + @($awaiting)
 
     # Projects: listed where something is live or waiting - a worker above, a hold on a decision of
     # the King's in the queue - or where the entry itself is broken, because a path that is gone or a
@@ -636,7 +692,7 @@ try {
         }
     } else {
         $busy = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-        foreach ($w in $active) { if ("$($w.repo)") { $null = $busy.Add("$($w.repo)") } }
+        foreach ($w in $named) { if ("$($w.repo)") { $null = $busy.Add("$($w.repo)") } }
         foreach ($h in $script:Queue.captain) { if ("$($h.repo)") { $null = $busy.Add("$($h.repo)") } }
 
         $shown = @($entries | Where-Object {
@@ -647,7 +703,11 @@ try {
         $merge  = @($entries | Where-Object { "$($_.merge)" -eq 'on' }).Count
         Add-Line ("  Projects: $($entries.Count) registered, $yoloOn proceeding without asking, " +
                   "$merge allowed to merge - $($shown.Count) with something live or waiting:")
-        Add-BoundedList -Items @($shown | ForEach-Object {
+        # Projects whose line would be identical after the name share one line, names first, because
+        # a family of repositories under one posture otherwise prints the same tail once per member.
+        # Grouped in the order they were registered, so the first of a group keeps its place.
+        $groups = [System.Collections.Specialized.OrderedDictionary]::new([System.StringComparer]::Ordinal)
+        foreach ($tailEntry in @($shown | ForEach-Object {
             $pathNote = if ($_.pathExists) { '' } else { " - PATH MISSING: $($_.path)" }
             # A hand-written name the index cannot resolve fails one brief at a time, always after
             # the brief is on disk, so it is said here rather than discovered there.
@@ -664,10 +724,19 @@ try {
             # is declared, so a project in none prints exactly as it always has.
             $family = Get-Field $_ 'family'
             $familyNote = if ($family) { " +family:$family" } else { '' }
-            "- $($_.name) [$($_.rawMode)] yolo $($_.yolo)$mergeNote$familyNote$pathNote$nameNote"
-        })
+            [pscustomobject]@{
+                name = "$($_.name)"
+                tail = "[$($_.rawMode)] yolo $($_.yolo)$mergeNote$familyNote$pathNote$nameNote"
+            }
+        })) {
+            if (-not $groups.Contains($tailEntry.tail)) {
+                $groups[$tailEntry.tail] = [System.Collections.Generic.List[string]]::new()
+            }
+            $groups[$tailEntry.tail].Add($tailEntry.name)
+        }
+        Add-BoundedList -Items @($groups.Keys | ForEach-Object { "- $($groups[$_] -join ', ') $_" })
         if ($shown.Count -lt $entries.Count) {
-            Add-Line "    ... and $($entries.Count - $shown.Count) more with nothing live or waiting - the registry lists them."
+            Add-Line "    ... and $($entries.Count - $shown.Count) more with nothing live or waiting."
         }
     }
 
@@ -695,11 +764,14 @@ try {
         $landed   = @($over | Where-Object { "$($_.stage)" -eq 'landed' }).Count
         $reported = @($over | Where-Object { "$($_.stage)" -eq 'reported' }).Count
         $failed   = $over.Count - $landed - $reported
+        $staleShown = @($workers | Where-Object { & $isStale $_ }).Count
+        $staleText  = if ($staleShown -gt 0) { "$staleShown stale, " } else { '' }
         Add-Line ("  Workers: $($workers.Count) recorded - $($active.Count) live or not finished, " +
-                  "$landed landed, $reported reported and $failed failed, none of them read live. " +
+                  "$staleText$landed landed, $reported reported and $failed failed, none of them read live. " +
                   "Get-CrewStatus lists them all.")
+        if ($staleLine) { Add-Line $staleLine }
         $script:ListCap = [Math]::Max($script:WorkerCap, @($active | Where-Object { & $isLive $_ }).Count)
-        Add-BoundedList -Items @($active | ForEach-Object {
+        Add-BoundedList -Items @($fullLine | ForEach-Object {
             $liveText = if ($null -eq $_.live) { 'liveness unknown' } elseif ($_.live) { 'live' } else { 'not live' }
             $agent    = Get-Field $_ 'agentState'
             if ($agent) { $liveText += "/$agent" }
@@ -722,6 +794,15 @@ try {
             "- $($_.id) $what($($_.repo)) stage $($_.stage), $liveText$park$rep"
         })
         $script:ListCap = $script:DefaultListCap
+        if ($awaiting.Count -gt 0) {
+            $byStage = @($awaiting | Group-Object { "$($_.stage)" } | ForEach-Object {
+                "$($_.Name): " + (@($_.Group | ForEach-Object { "$($_.id)" }) -join ', ')
+            })
+            Add-Line ('  Waiting on you, not read live - ' + ($byStage -join '; '))
+        }
+        if ($stalled.Count -gt 0) {
+            Add-Line "  Not live but recorded as working: $($stalled.Count) - ``rally`` reconciles them."
+        }
     }
 
     # Counted, never listed: a brief nobody dispatched is the King's to raise, and survey names them.
@@ -751,6 +832,21 @@ try {
     $leftovers = Get-WorkerLeftovers -RegistryPath $RegistryPath -StatePath $StatePath -DataPath $DataPath
     $leftLine  = Format-WorkerLeftovers -Leftovers $leftovers
     if ($leftLine) { Add-Line ("  " + (Format-Fault $leftLine)) }
+    # The copies stale or archived records still hold, counted on their own line because the sweep
+    # never clears them - Teardown.psm1 owns why. Not sized here: the walk outlasts the hook.
+    $staleCopies = $leftovers.staleCopies
+    if ($null -eq $staleCopies) {
+        # Where the copies could not be read the LEFTOVERS line already says so, and where the stale
+        # records could not be read the STALE-WORKERS line does - one line per failure, not two.
+        if ($null -ne $leftovers.copies -and $leftovers.staleCopiesError -and -not $script:StaleUnreadable) {
+            $why = Format-Fault "$($leftovers.staleCopiesError)"
+            if ($why.Length -gt 90) { $why = $why.Substring(0, 90) + '...' }
+            Add-Line ('  STALE-COPIES: unreadable - ' + $why)
+        }
+    } elseif (@($staleCopies).Count -gt 0) {
+        Add-Line ("  STALE-COPIES: $(@($staleCopies).Count) held by stale records, never swept. " +
+                  'Get-WorkerLeftovers -MeasureSize sizes them.')
+    }
 } catch {
     Add-Line ("  LEFTOVERS: could not be counted - " + (Format-Fault $_.Exception.Message))
 }
@@ -760,10 +856,10 @@ try {
 #
 #     A background job belongs to the session that armed it. A restart kills the
 #     usage pulse and every review-surface poll along with the worker waits, and
-#     unlike a dead worker neither leaves a mark: the pulse is changed-only, so one
-#     that has stopped is indistinguishable from one with nothing to say, and a
-#     surface whose poll is gone is indistinguishable from a King who has not
-#     answered yet. The King has twice reported the first as "no tokens, no
+#     unlike a dead worker neither leaves a mark at once: a pulse that has stopped is
+#     indistinguishable from one with nothing to say until a quiet hour passes with
+#     no still-on line, and a surface whose poll is gone is indistinguishable
+#     from a King who has not answered yet. The King has twice reported the first as "no tokens, no
 #     updates", which is what an invisible failure looks like from his side.
 #
 #     The worker waits are the third of the three and are deliberately NOT repeated
@@ -778,13 +874,15 @@ try {
 #     and the judgement stays with the reader.
 # --------------------------------------------------------------------------------
 Add-Line ''
-Add-Line 'RE-ARM  (a restart kills every background job the last session armed)'
+# The heading names the section and nothing more: CLAUDE.md's Recovery section says why a restart
+# leaves these to re-arm.
+Add-Line 'RE-ARM'
 Add-Line '  Pulse: arm it once, as a harness-tracked background job:'
 # Quoted, because this block is printed to be copied and run and an installation root is allowed to
 # have a space in it - `C:\Users\John Smith\kingshand` is an ordinary place to keep a clone, and
 # unquoted it binds as two arguments and fails on a positional parameter. The failure is the one
 # this whole section exists against: the command errors at session open, the pulse is never armed,
-# and the silence that follows is indistinguishable from a changed-only pulse with nothing to say.
+# and the silence that follows is broken by no still-on line, ever - a reader has to notice that.
 # A quote inside the path is doubled for the same reason - it is the only other character that
 # could end the string early. One segment per Join-Path argument, so the path carries this system's
 # own separator: a backslash in it is a literal file name character on macOS and Linux.
@@ -798,11 +896,11 @@ $usageModule = if (-not [string]::IsNullOrWhiteSpace($env:KINGSHAND_HOME)) {
 }
 Add-Line "      Import-Module $usageModule"
 Add-Line '      Watch-UsagePulse'
-Add-Line '    It runs until the session ends rather than for a set number of ticks, and it speaks'
-Add-Line '    only when something has changed - so say in one line that it is on, because a quiet'
-Add-Line '    pulse and a dead one look the same from the outside.'
-Add-Line '    Whether to arm it at all is yours, from having read instructions.md above. Nothing'
-Add-Line '    here reads that file and nothing here decides it.'
+# Three lines and no more: CLAUDE.md's Recovery section owns the why, and this is the reminder
+# printed where the command is copied from.
+Add-Line '    It runs until the session ends rather than for a set number of ticks, speaking on a change'
+Add-Line '    plus one still-on line after each quiet hour - say in one line that it is on, because'
+Add-Line '    for that hour a quiet pulse and a dead one look the same. Whether to arm it at all is yours.'
 
 # WHICH SURFACES ARE STILL HOLDING AN ANSWER, TAKEN FROM THE TOOL'S OWN STORE.
 #
@@ -864,16 +962,15 @@ try {
             $live  = @($holding | Where-Object { (Get-Field $_ 'status') -cne 'ended' })
 
             if ($holding.Count -eq 0) {
-                Add-Line "  Surfaces: none of the $($mine.Count) under $(Format-DigestPath $DataPath) is holding anything nobody"
-                Add-Line '            has collected.'
+                Add-Line ("  Surfaces: none of the $($mine.Count) under $(Format-DigestPath $DataPath) " +
+                          'is holding anything nobody has collected.')
             } else {
                 Add-Line "  Surfaces: $($holding.Count) of $($mine.Count) under $(Format-DigestPath $DataPath) hold something nobody"
                 Add-Line '            has collected. `muster`''s `## The review surface` owns what a return'
                 Add-Line '            means, and each is named with the absolute path its poll takes.'
             }
-            Add-Line '            Not named here: a session still open with nothing queued on it. The store'
-            Add-Line '            records no field saying a poll was armed, so one that was being waited on'
-            Add-Line '            cannot be told from the dozens nobody ever closed.'
+            Add-Line ('            Not named here: a session still open with nothing queued on it - the ' +
+                      'store records no field saying a poll was armed.')
 
             if ($live.Count -gt 0) {
                 Add-Line '    Still open - re-run the poll and leave it armed:'
@@ -908,7 +1005,7 @@ if (-not $script:Queue.ok) {
     $heldCount = @($script:Queue.held).Count
     $captain   = @($script:Queue.captain)
     Add-Line ("  $($script:Queue.ready) ready, $heldCount held, $($captain.Count) of them on a " +
-              'decision of yours. tasks-axi ready --include-held lists them all.')
+              'decision of yours.')
     if ($captain.Count -gt 0) {
         Add-Line ('  Waiting on your decision: ' +
                   (@($captain | ForEach-Object { Get-Field $_ 'id' '(no id)' }) -join ', '))
@@ -1147,8 +1244,7 @@ try {
     if ($report.overBudget) {
         $over = $report.total - $report.budget
         $closing.Add("STARTUP_MEMORY_BUDGET: $($report.total) estimated tokens against a budget of " +
-                     "$($report.budget), over by $over. Run /chronicle to curate it back down - the " +
-                     'budget is a signal, not a gate.')
+                     "$($report.budget), over by $over. Run /chronicle - the budget is a signal, not a gate.")
     } else {
         $closing.Add("  Startup memory: $($report.total) of $($report.budget) estimated tokens.")
     }
@@ -1160,11 +1256,11 @@ if ($script:NotSetUp) {
     $closing.Add('Nothing above is configured yet. The one useful next step is "set it up".')
     $closing.Add('')
 }
-$closing.Add('Read this digest once and trust it as startup input: it names what is live or waiting and')
-$closing.Add('counts the rest. Read what it only named when the work needs it. Liveness comes from herdr.')
+# One line: CLAUDE.md's `## Session start` owns how the digest is read, and this only points there.
+$closing.Add('Read this digest once and trust it as startup input; liveness still comes from herdr.')
 $closing.Add('=== END KINGSHAND SESSION START ===')
 
-$memoryHead = @('', 'MEMORY  (printed whole where it fits under the inline limit, named where it does not)')
+$memoryHead = @('', 'MEMORY  (printed whole where it fits, named where it does not)')
 # Each file printed whole costs its text plus its two delimiter lines and a blank; a file named
 # instead costs one line. Room is what is left once everything else, the closing lines and a named
 # line for each file are counted - so a plan that names both files still fits.
@@ -1181,9 +1277,9 @@ try {
     foreach ($f in $plan.files) {
         $memoryBlock.Add('')
         if ($f.state -eq 'pointer') {
-            $memoryBlock.Add(("----- NOT PRINTED $($f.name) ($(Format-DigestPath $f.path)) - $($f.characters) characters, " +
-                              'over the inline limit. Read it in full before acting on anything it ' +
-                              'might govern. -----'))
+            $memoryBlock.Add(("----- NOT PRINTED $($f.name) ($(Format-DigestPath $f.path)) - " +
+                              "$($f.characters) characters. Read it in full before acting on " +
+                              'anything it might govern. -----'))
             continue
         }
         $memoryBlock.Add("----- BEGIN $($f.name) ($(Format-DigestPath $f.path)) -----")

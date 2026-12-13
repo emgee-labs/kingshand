@@ -1323,6 +1323,11 @@ Set-Location $env:KINGSHAND_HOME
 tasks-axi start "<id>"
 ```
 
+**`Start-RecordedWorker` in `bin\HandVerbs.psm1` runs this as one call** - Step 2's brief index,
+the dispatch, the record or re-record, `tasks-axi start` and, while the King is away, the journal
+entry - and stops at the first step that fails, naming it and the steps that ran. Its warnings
+come back in `.warnings`, to relay as below.
+
 **The worker id is now chosen, not discovered.** It is the `-Name` you passed, and `$r.id` gives
 it back so the recording above does not change shape. There is no before-and-after listing to diff
 and nothing to look up: use `$r.id` and never invent a second identifier for the same worker.
@@ -1480,7 +1485,7 @@ holding on a worker idle on its own background shells, because herdr's wait retu
   A worker reads `idle` for a moment after its prompt is submitted, so a wait armed on `idle`
   alone can return instantly and report a completion that never happened. The dispatcher hands
   back a worker that has already been given its brief; if you submit anything further yourself,
-  wait for `working` first.
+  wait for `working` first - `Watch.ps1 steer` does both [rule:muster/steer-and-watch].
 - If the watch comes back `NO OUTCOME`, re-arm it. A timeout says nothing about the worker;
   assuming it is fine is how the silence starts again - not settled is the absence of an outcome,
   never an outcome of its own.
@@ -1510,14 +1515,20 @@ expected, because a reviewer raises no pull request. `$c.line` says what happene
 means the skip and its reason are recorded where the helper's wait reads them, and there is nothing
 more to do. **`DISPATCHED`** means a reviewer is running as `<id>-review`: record it from
 `$c.dispatch` exactly as any worker is recorded above, with no backlog item of its own, and arm
-`Watch.ps1 worker <id>-review`. When it settles with its report written, hand the findings back to
-the helper waiting on them:
+`Watch.ps1 worker <id>-review`. **`Start-RecordedColdReview -Worker "<id>" -RepoPath "<repo>"`
+from `bin\HandVerbs.psm1` makes the call above and that record in one**, reading the base
+recorded for the helper. When it settles with its report written, hand the findings back to the
+helper waiting on them:
 
 ```powershell
 Complete-ColdReview -Worker "<id>" -Project "<project>"
 ```
 
-Then clean the reviewer up as Step 8b cleans up `review-only` work. **Never write the helper's
+Then clean the reviewer up as Step 8b cleans up `review-only` work, with `Remove-WorkerCopy` on
+`<id>-review`, so it does not hold a dispatch slot while its helper gates. **Its helper's cleanup is
+the backstop:** the helper's own cleanup at Step 8b, or close-out at Step 8a, cleans up a reviewer
+still there, and `bin\Teardown.psm1`'s header owns when the reviewer is left alone instead. **Never
+write the helper's
 result yourself**: a report with no verdict line is refused by name, and the fix is to prompt the
 reviewer to add one. A helper whose wait ended without a result has stopped by its brief, and reaches you as
 a blocker at Step 6.
@@ -1531,7 +1542,8 @@ $c = Start-ColdReview -Name "<review id>" -RepoPath "<repo>" -Base "<its target 
 ```
 
 It never skips - the King asked for it by name. Record it and arm its `worker` watch as above, and
-when it settles relay `data\<review id>\report.md` as findings. Nothing is pushed, posted or
+when it settles relay `data\<review id>\report.md` as findings, then clean it up as Step 8b cleans
+up `review-only` work - it has no helper to go with. Nothing is pushed, posted or
 commented: putting any of it on the pull request is a separate action hard rule 2 gates.
 
 **The reviewer's brief is composed from the block below and nothing else, and the checklist in it is
@@ -1928,15 +1940,22 @@ acted on, which puts the same question to the King a second time. `decree` owns 
 itself, block before close [rule:decree/operating-sequence].
 <!-- rule:muster/answer-route -->
 
-With the answer in hand and recorded, send it to the worker as one prompt, read the screen back,
-and wait for the worker to actually pick the answer up:
+With the answer in hand and recorded, send it to the worker and watch it again, as one call, run
+as one background job like every other watch:
 
 ```powershell
-Import-Module $env:KINGSHAND_HOME\bin\Herdr.psm1 -Force
-Send-HerdrPrompt -Name "<worker id>" -Text "<the decision, and the reason for it>"
-Read-HerdrAgent -Name "<worker id>" -Lines 20
-Wait-HerdrAgent -Name "<worker id>" -Until 'working' -TimeoutMs 120000
+& $env:KINGSHAND_HOME\bin\Watch.ps1 steer <worker id> '<the decision, and the reason for it>'
 ```
+
+**Steer a worker with `Watch.ps1 steer` and never as a send followed by a separately armed wait.**
+It sends the text exactly as given through `Send-ConfirmedSteer` from `bin\HandVerbs.psm1`, and
+only where that saw the text taken - the box empty and the worker read working - runs the same
+wait as `Watch.ps1 worker` and prints that wait's one line. Where the text was not taken it prints
+one line naming why and waits on nothing. **Add `-Delivery` wherever Step 4 would arm `delivery`**
+- a worker whose brief runs the review gate - and the wait is `Watch.ps1 delivery`'s instead, so a
+steer always ends in the watch Step 4 gives that worker. The pair was two acts, and the second went
+missing repeatedly while this step said to arm it; one call cannot lose half of itself.
+<!-- rule:muster/steer-and-watch -->
 
 `rally` owns the steer itself [rule:rally/steer] and says why an unchecked one is not a steer at
 all. Three things
@@ -1944,22 +1963,18 @@ about this one in particular. The send is refused outright when that worker's in
 holds text this session did not write - the wake reported `promptBox`, so you already know, and
 `rally` owns what to do about it [rule:rally/input-box-text] rather than `-AllowNonEmptyBox` being
 reached for here. And **the
-worker is working again the moment the answer lands, so re-arm the Step 4 wait** - the wait that
-woke you is spent, and a worker resumed with nothing watching it is the silence this whole layer
-exists to prevent.
+worker is working again the moment the answer lands, so the wait that woke you is spent** - the
+steer's own wait is the re-armed Step 4 wait, and a worker resumed with nothing watching it is the
+silence this whole layer exists to prevent.
 
-**Arm it after that `-Until 'working'` line and never straight after the send.** Step 4's
+**The steer's wait starts only once the confirmation has read the worker working.** Step 4's
 `Never arm the wait immediately after submitting a prompt without accounting for stale state`
 bullet owns why, and this steer is the case it names: the worker still reads `idle` for a moment,
-so a wait armed on the send comes back at once claiming a completion over a worker that has not
-started on the answer yet. Naming `working` is the one wait that is allowed to be the raw one,
-because it is asking for a state the worker has to reach rather than trusting herdr's word for one
-it has stopped in. Where
-`working` never arrives inside those two minutes, the wait came back `$null` and that is two
-things at once: the answer never landed, or herdr stopped answering while the worker took it
-anyway. **Do not report either one - the null does not say which.** Read the screen and check what
-the worker is actually doing, and load `rally` where the screen cannot tell you, rather than arming
-a wait over a worker that may never have taken the answer.
+so a wait armed on the send would come back at once claiming a completion over a worker that has
+not started on the answer yet. **A `NOT STEERED` line is the answer not landing, or not knowably
+landing - do not report either one as a delivered answer.** Read the screen and check what the
+worker is actually doing, and load `rally` where the screen cannot tell you, rather than sending
+the answer again or arming a wait over a worker that may never have taken it.
 
 **The pointer is not cleared here, or anywhere, ever - there is no verb for it.** It named this
 decision before the answer and it names it afterwards; the hold's own close is what records that
@@ -2421,16 +2436,14 @@ For a `direct-PR` worker - a brief with no push-approved bullet - which pushes a
 request itself:
 
 ```powershell
-Import-Module $env:KINGSHAND_HOME\bin\Herdr.psm1 -Force
-Send-HerdrPrompt -Name "<worker id>" -Text "Approved. Push the branch and open the pull request against <base>, then report its full https:// URL. Change nothing else."
+& $env:KINGSHAND_HOME\bin\Watch.ps1 steer <worker id> 'Approved. Push the branch and open the pull request against <base>, then report its full https:// URL. Change nothing else.' -Delivery
 ```
 
 For a `no-mistakes` worker, which must re-enter the pipeline rather than push by hand - the brief
 carrying the push-approved bullet:
 
 ```powershell
-Import-Module $env:KINGSHAND_HOME\bin\Herdr.psm1 -Force
-Send-HerdrPrompt -Name "<worker id>" -Text "Approved. Run the gate line from the push-approved bullet in your brief, exactly as it is written there, so the pipeline pushes and opens the pull request, then report its full https:// URL. Change nothing else."
+& $env:KINGSHAND_HOME\bin\Watch.ps1 steer <worker id> 'Approved. Run the gate line from the push-approved bullet in your brief, exactly as it is written there, so the pipeline pushes and opens the pull request, then report its full https:// URL. Change nothing else.' -Delivery
 ```
 
 **The steer names the brief's own line rather than telling the worker to drop `--skip`.** On a
@@ -2449,12 +2462,13 @@ only one it can take and nothing is being pushed around.
 
 The re-run walks the local steps again against commits that have not changed, then pushes.
 **That re-run is the price of holding the push back, and it is the intended one** - do not drop the
-flags at dispatch to avoid it. Read the screen back afterwards to confirm the steer landed, and
-where the worker is gone or will not take it, `rally` owns the recovery.
+flags at dispatch to avoid it. A `NOT STEERED` line is the steer not landing, and where the worker
+is gone or will not take it, `rally` owns the recovery.
 
 **A steered worker is a working worker again, so arm a fresh Step 4 watch on it before going
-quiet** - `delivery`, since a push runs the gate. The push is not done when the prompt is sent, and
-the watch on the first run ended when that run did.
+quiet** - the `-Delivery` on each steer above is that watch, since a push runs the gate
+[rule:muster/steer-and-watch]. The push is not done when the prompt is sent, and the watch on the
+first run ended when that run did.
 
 **When the steered run finishes, it goes back through Step 6 exactly as the first run did** - the
 same three completion facts, the same parked-decision check - and only then to Step 8a, which
@@ -2500,7 +2514,10 @@ Save-CrewState -State $s -Path $env:KINGSHAND_HOME\state\crew.json
 delivers only a report and no commits - an investigation, a diagnosis, an analysis - has nothing to
 land either, so it takes the `review-only` row above rather than its project's own: relay the
 findings, set `reported`, close the backlog item unless `decree` holds it, then Step 8b. Never set
-`landed` for one - nothing was merged.
+`landed` for one - nothing was merged. **`Complete-ReadOnlyCloseOut` from `bin\HandVerbs.psm1`
+runs this close-out as one call** - Step 6's report index and backlog link, `reported`, the closed
+item, Step 8b's cleanup and the away journal - and refuses work whose branch carries a commit. It
+always closes the item, so it is the call only where `decree` holds nothing open on it.
 <!-- rule:muster/read-only-investigation-closeout -->
 
 Step 8 is local merging, which push-capable work never does. Sending a `direct-PR` or
@@ -2756,10 +2773,12 @@ settings and the Hand takes them for the project's. `gh pr merge` below is unaff
 full `https://` URL names its own repository.
 
 **Where exactly one is allowed, that is the repository's answer** - use it, and pass it
-explicitly:
+explicitly. The merge runs `gh pr merge` with that flag through one command, which reports only
+whether the call succeeded:
 
 ```powershell
-gh pr merge "<full https:// URL>" --squash    # or --merge, or --rebase
+Import-Module $env:KINGSHAND_HOME\bin\CloseOut.psm1 -Force
+$m = Invoke-PullRequestMerge -PullRequest "<full https:// URL>" -Strategy squash   # or merge, or rebase
 ```
 
 **Where more than one is allowed, the strategy is a standing per-project fact rather than a
@@ -2784,32 +2803,57 @@ nothing restricts `+merge` to a GitHub-hosted project - an Azure DevOps or other
 improvise another route, and in particular do not fall back to a web API or a raw git push to the
 default branch.
 
-Then set the stage and close the item exactly as the user-merged path below does.
+**The read-back below is GitHub-only too.** Where `gh` cannot read the pull request - a forge
+other than GitHub - `Complete-MergeCloseOut` comes back `unreadable` even when the user merged it,
+**and close-out stops there and is reported as the user's to finish.** Do not set the stage, close
+the item or clean up by hand on your own reading.
 
-Move to `landed` when the pull request has actually been merged on the forge - either the user
-tells you so, or you merged it yourself just now under Step 7's `+merge` permission - and close the
-backlog item in the same breath:
+Then close it out exactly as the user-merged path below does, passing `-Merge $m`.
+
+Close out to `landed` when the pull request has been merged on the forge - either the user tells
+you so, or you merged it yourself just now under Step 7's `+merge` permission. **The pull request
+read back from the forge as merged is the condition for `landed`, and nothing else is** - not the
+merge command's exit code, not what it printed, and not the user's word alone. One command reads
+it back and then, only on a confirmed merge, sets `landed`, closes the backlog item with the pull
+request, and runs the cleanup:
 
 ```powershell
-Set-CrewStage -State $s -WorkerId "<id>" -Stage 'landed'
-Save-CrewState -State $s -Path $env:KINGSHAND_HOME\state\crew.json
+Import-Module $env:KINGSHAND_HOME\bin\CloseOut.psm1 -Force
+$c = Complete-MergeCloseOut -WorkerId "<id>" -PullRequest "<full https:// URL>" -Merge $m   # no -Merge where the user merged it
+$c.outcome; $c.detail
 ```
 
-```powershell
-Set-Location $env:KINGSHAND_HOME
-tasks-axi done "<id>" --pr "<full https:// URL>"
-```
+**Any outcome but `landed` stops close-out where it is**: `merge-failed`, `still-open`,
+`closed-unmerged` or `unreadable` has changed nothing - the stage, the item and the worker's copy
+are exactly as they were. Report the outcome and its detail to the user and stop; never set the
+stage, close the item or clean up by hand to finish what the command refused. `bin\CloseOut.psm1`'s
+header owns what each outcome means.
+<!-- rule:muster/merge-read-back -->
 
-Never check the forge and decide that yourself, and never merge it to make it true. **That is
-about deciding a merge has happened, never about reading a repository's own settings** - the
-strategy probe above is a read of configuration, not a judgement about forge state, and the two do
-not collide. A merge under `+merge` is one the block above performed against Step 7's floors and
-reported; a stage waiting to advance is never the reason for one. The stages are exactly `dispatched`, `implementing`,
-`gating`, `ready`, `landed`, `failed`, `paused`, `reported` - `Set-CrewStage` throws on anything
-else, so do not invent one for this path.
+On `landed`, read `$c.itemError`, which names an item `tasks-axi` would not close, and
+`$c.cleanup`, which is `Remove-WorkerCopy`'s own answer and is read exactly as Step 8b says.
+Where `$c.cleanupSkipped` says the worker was already cleaned up, nothing more is owed here.
+`$c.reviewer` says what happened to the worker's cold reviewer; where it is `left` or `kept`, report
+its `.detail` with the rest of close-out. **The
+command reads the hold a worker's pointer names exactly as Step 8b does
+[rule:muster/teardown-open-hold], and cleans up only where that hold is closed** - a pointer is
+never cleared once set, so a hold answered long ago still names itself. Where it says the worker is
+parked on a hold still open, the worker goes to Step 6. Where it says the hold was not found or
+could not be read, that is a cause to establish, as Step 8b says, never a pass.
 
-Then go to Step 8b. The confirmed push is what makes teardown safe here - waiting for the merge
-would leave the worktree and the live worker process sitting around until the user gets to it.
+Never decide from the forge on your own that a merge has happened, and never merge it to make it
+true. **That is about deciding a merge has happened, never about reading a repository's own
+settings** - the strategy probe above is a read of configuration, not a judgement about forge
+state, and the two do not collide; nor is the read-back, which confirms a merge the user reported or
+you just performed and never starts a close-out by itself. A merge under `+merge` is one the block
+above performed against Step 7's floors and reported; a stage waiting to advance is never the
+reason for one. The stages are exactly `dispatched`, `implementing`, `gating`, `ready`, `landed`,
+`failed`, `paused`, `reported` - `Set-CrewStage` throws on anything else, so do not invent one for
+this path.
+
+Where no merge was attempted, go to Step 8b. The confirmed push is what makes teardown safe here -
+waiting for the merge would leave the worktree and the live worker process sitting around until
+the user gets to it.
 
 ## Step 8b - Tear the worker down
 
@@ -2824,7 +2868,8 @@ half-deleted directory and a stale git worktree registration.
 - `local-only` - after the merge in Step 8. The commits are on the default branch.
 - `direct-PR`, `no-mistakes`, and `no-mistakes-prod-only` resolved to either - after the push is
   confirmed in Step 8a, at stage `ready`. The branch is on the remote, so removing the local
-  worktree cannot lose the work. Do not wait for the pull request to be merged.
+  worktree cannot lose the work. Do not wait for the pull request to be merged. A merge that was
+  attempted and not confirmed stops close-out before this step, as Step 8a says.
 - `review-only`, and a read-only investigation on any posture - after the findings are relayed in
   Step 7, at stage `reported`. The report under `data\` is the work, so removing the copy cannot
   lose it, and the copy must hold no change.
@@ -2886,17 +2931,21 @@ folders behind. A worker recorded with `checkout` goes through the same command,
 Import-Module $env:KINGSHAND_HOME\bin\Teardown.psm1 -Force
 $t = Remove-WorkerCopy -WorkerId "<worker id>"
 $t.outcome; $t.kept          # removed, or kept with the reason for each thing it left
+$t.reviewer.status           # its cold reviewer, cleaned up with it unless the header says not
 ```
 
-**`kept` is an answer to read, never one to force past.** Uncommitted changes or a commit on no
-remote branch and not merged into the worker's base branch is unlanded work: stop and read it. `prompt-box-not-empty` means the worker's input
+**`kept` is an answer to read, never one to force past.** Uncommitted changes, or a commit the
+module's header cannot count as landed by hash or by content, is unlanded work: stop and read it.
+A base that could not be fetched or read is unread, not unlanded - the same cleanup run again
+once it can be read decides. `prompt-box-not-empty` means the worker's input
 box holds text and nothing was sent - load `rally`. `locked` means something still holds the folder;
 it is counted at the next session start and the sweep clears it once the lock is gone. Never reach
 for the pid, for `--force`, or for a delete underneath git.
 
 What earlier cleanups left behind is counted in one line of the session-start digest, and
 `Invoke-WorkerSweep` from the same module clears it by the same rules. The Hand runs it; nothing
-runs it on its own.
+runs it on its own. A record left unfinished and not live for over a week is counted on its own
+digest line instead - `bin\Crew.psm1`'s header owns which records those are and which move unasked.
 
 ## Step 9 - Report
 

@@ -52,6 +52,16 @@ BeforeAll {
         $script:PrReply = [pscustomobject]@{ ok = $Ok; text = $Json; error = if ($Ok) { '' } else { 'gh exited 1.' } }
         Mock -ModuleName NightsWatch Invoke-WatchGh { $script:PrReply }
     }
+
+    # Get-HerdrLiveness's answer, in the shape its header owns.
+    function Set-Liveness {
+        param([string]$State, [string[]]$Names = @(), [string]$Read = '', [string]$Evidence = '')
+        $workers = @($Names | ForEach-Object { [pscustomobject]@{ name = $_ } })
+        $script:Liveness = [pscustomobject]@{
+            state = $State; workers = $workers; read = $Read; evidence = $Evidence
+        }
+        Mock -ModuleName NightsWatch Get-HerdrLiveness { $script:Liveness }
+    }
 }
 
 Describe 'the invocation' {
@@ -76,6 +86,26 @@ Describe 'the invocation' {
     It 'allows another worker only below the limit' {
         Test-WatchDispatchSlot -Options $script:Opts -LiveWorkers 1 | Should -BeTrue
         Test-WatchDispatchSlot -Options $script:Opts -LiveWorkers 2 | Should -BeFalse
+    }
+
+    It 'counts the live workers itself when called as the skill shows' {
+        Set-Liveness -State 'live' -Names 'w1'
+        Test-WatchDispatchSlot -Options $script:Opts | Should -BeTrue
+
+        Set-Liveness -State 'live' -Names 'w1', 'w2'
+        Test-WatchDispatchSlot -Options $script:Opts | Should -BeFalse
+    }
+
+    It 'grants a slot where herdr reads no worker at all' {
+        Set-Liveness -State 'none'
+        Test-WatchDispatchSlot -Options $script:Opts | Should -BeTrue
+    }
+
+    It 'refuses the slot and names the failed read where liveness is unknown' {
+        Set-Liveness -State 'unknown' -Read 'agents' -Evidence 'herdr agent list: boom'
+        $r = Test-WatchDispatchSlot -Options $script:Opts -WarningVariable w -WarningAction SilentlyContinue
+        $r | Should -BeFalse
+        "$w" | Should -BeLike '*could not be read (agents)*herdr agent list: boom*'
     }
 }
 
@@ -284,7 +314,10 @@ Describe 'a merge happens only under every floor' {
         $script:Merged = $null
         Mock -ModuleName NightsWatch Invoke-WatchGh { $script:Merged = $Arguments; [pscustomobject]@{ ok = $true; text = 'merged'; error = '' } }
         $r = Invoke-WatchMerge -Verdict $v -Strategy 'merge'
-        $r.merged | Should -BeTrue
+        $r.callOk | Should -BeTrue
+        $r.pullRequest | Should -Be 'https://github.com/acme/acme-api/pull/7'
+        # The call is not the merge: nothing on this result claims the pull request merged.
+        $r.PSObject.Properties.Name | Should -Not -Contain 'merged'
         @($script:Merged) | Should -Be @('pr', 'merge', 'https://github.com/acme/acme-api/pull/7', '--merge',
                                          '--match-head-commit', $script:Sha)
     }

@@ -26,7 +26,8 @@ Set-StrictMode -Version Latest
 #
 # THE CANONICAL ORIGINAL is found by name, from the staging names Dispatch-Worker.ps1 composes:
 # `family-<name>.md` is data\families\<name>.md, `SKILL.md` and `BrowserVerify.psm1` are the browser
-# procedure and its module in this installation, `Wait-BackgroundProcess.ps1` is the background wait,
+# procedure and its module in this installation, `Paths.psm1` is the module staged beside it for its
+# import, `Wait-BackgroundProcess.ps1` is the background wait,
 # `Get-ChangeTier.ps1` the change classifier and `Wait-ColdReview.ps1` the cold-review wait, all in
 # this installation's bin\, and every other leaf is data\<leaf> - where settled
 # files and every project's standing files live. A wrong guess here can only fail closed: the bytes
@@ -181,6 +182,7 @@ function Get-TidyOriginalPath {
 
     if ($Leaf -ceq 'SKILL.md') { return (Join-Path $KingshandHome '.claude' 'skills' 'witness' 'SKILL.md') }
     if ($Leaf -ceq 'BrowserVerify.psm1') { return (Join-Path $KingshandHome 'bin' 'BrowserVerify.psm1') }
+    if ($Leaf -ceq 'Paths.psm1') { return (Join-Path $KingshandHome 'bin' 'Paths.psm1') }
     if ($Leaf -ceq 'Wait-BackgroundProcess.ps1') { return (Join-Path $KingshandHome 'bin' 'Wait-BackgroundProcess.ps1') }
     if ($Leaf -ceq 'Get-ChangeTier.ps1') { return (Join-Path $KingshandHome 'bin' 'Get-ChangeTier.ps1') }
     if ($Leaf -ceq 'Wait-ColdReview.ps1') { return (Join-Path $KingshandHome 'bin' 'Wait-ColdReview.ps1') }

@@ -6,5 +6,30 @@
 #
 # bin\Resolve-BaseRef.ps1 reads this same key, so a dispatched worker's base ref and the
 # branch its pull request targets are one declaration rather than two that can drift.
+#
+# appendix: minimal keeps the gate's Testing and Pipeline sections out of the pull request
+# body - they carried local temporary paths into a public repository - and leaves one risk
+# line and the attestation. The gate's own run record still holds the full evidence. Like the
+# review block below, the gate reads this key from the default branch only, so it takes
+# effect once it reaches that branch.
 pr:
   base_branch: dev
+  appendix: minimal
+
+# Repository guidance for the review step, applied only when a change touches the listed path.
+# The gate reads this block from the repository's default branch, never from the branch under
+# review, so an edit here takes effect once it reaches that branch. It is pinned by a case in
+# tests\Docs.Tests.ps1, and narrow on purpose: it settles one recurring question and exempts
+# nothing else in that file from review.
+review:
+  path_instructions:
+    - path: tests/Docs.Tests.ps1
+      instructions: >-
+        The assertions in tests/Docs.Tests.ps1 that pin wording in CLAUDE.md and the skills are
+        this repository's deliberate convention: every new or changed prose rule gets one, so
+        that deleting or rewording the rule fails a test (statute's "Prose rules need tests"
+        section, and standing criterion 2). They are change-detectors by design, and behaviour
+        is tested in the other test files. Do not raise a finding that these prose assertions
+        only check that text appears, prove no behaviour, or should be dropped. Everything else
+        in this file is reviewed as usual, including a pin too loose to fail when its rule is
+        deleted.

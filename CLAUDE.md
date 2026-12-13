@@ -154,12 +154,16 @@ asked for; `survey` is a curated answer to "what needs me" that only the user ev
 
 - `state\crew.json` - worker id to ticket, repo, stage, and which decision it parked on. Maintained
   via `bin\Crew.psm1`.
+- `state\crew-archive.json` - stale worker records moved out of `crew.json`, never deleted. Written
+  only by `Move-CrewToArchive`; `bin\Crew.psm1`'s header owns what is stale and what moves unasked.
 - The usage pulse owns no file at all. What it last said lives in the background job that is
   pulsing, for as long as that job runs, and the cost is one line a restarted session might have
   held back.
 - `state\usage-gate.json` - the usage reader's record across processes: the hold on a window read
   at 90 percent, and the last few readings. Written only by `bin\Usage.psm1`, which refuses any
   file there that is not its own record.
+- `state\chronicle-guard.json` - the chronicle guard's off switch, line and crossings; its header
+  owns the record [rule:claude/chronicle-guard].
 - `data\projects.md` - the project registry: standing delivery posture per project. Maintained
   via `/annex` or by hand.
 - `data\done-<project>.md` - one project's standing definition of done, one `-` bullet per
@@ -247,8 +251,10 @@ rather than trusting a list; a list here goes stale and has twice.
 | `bin\Herdr.psm1` | the only place that knows herdr's command line: start the server, make a pane, start a worker, read its state, prompt it, wait on it, notice it has stopped advancing, read its screen, answer a prompt, stop it, list and close its panes and workspaces - and `Get-HerdrLiveness`, the one liveness reader for a caller that decides rather than displays: live, none, or unknown with its evidence, and unknown never proceeds |
 | `bin\Ci.psm1` | whether a repository has any CI that could report a check, before a task is promised a wait for one |
 | `bin\ClaudeWorkspace.psm1` | writes a worktree's `settings.local.json` and pre-seeds folder trust, because no arguments can be passed to a worker - and for a worker in the project's own checkout, records, edits and restores that checkout's file, with `Stop-CheckoutWorker` as its cleanup |
-| `bin\Crew.psm1` | the crew.json model: create, load, add a worker, set a stage, point a worker at the decision it parked on, carry a session worker's ordered list of items, record a cleanup, query, save |
+| `bin\Crew.psm1` | the crew.json model: create, load, add a worker, set a stage, point a worker at the decision it parked on, carry a session worker's ordered list of items, record a cleanup, query, save, and list the stale records and move one to the archive |
 | `bin\Teardown.psm1` | worker cleanup as one command that finishes - agent, pane, workspace, copy, branch, record - and the leftover count and sweep for what earlier cleanups missed; its header owns the order and the safety rules |
+| `bin\CloseOut.psm1` | close-out after a forge merge: the merge call, the read-back of the pull request that is the only proof it merged, and `landed`, the closed item and the cleanup run only on that proof - `muster` owns when [rule:muster/merge-read-back] |
+| `bin\HandVerbs.psm1` | one call each for five runs of calls the skills spell out - dispatch and record, start a cold review and record the reviewer, steer and confirm, register a decision answered in the King's stead, close out read-only work - each stopping at the first step that fails and saying which steps ran |
 | `bin\Projects.psm1` | the project registry: read an entry and its posture, add one, test importability - and, for `annex`'s criteria seed, list a repository's tracked convention files and write the approved seed without ever replacing an existing criteria file |
 | `bin\Dispatch-Worker.ps1` | creates one worktree - or, with `-InCheckout`, uses the project's own checkout on the branch it is already on - and spawns one worker in it, attaches the standing files that project carries - its own and its family's - to the brief without being asked, and returns what Crew.psm1 must record |
 | `bin\Resolve-BaseRef.ps1` | dot-sourced by the dispatcher: the one ref a worker branches from and the landing gate diffs against, unless that dispatch names its own - the integration branch the repo declares in `.no-mistakes.yaml`, and its default branch where it declares none, always confirmed with `git rev-parse --verify` |
@@ -257,10 +263,11 @@ rather than trusting a list; a list here goes stale and has twice.
 | `bin\Render-Review.ps1` | structured data to reviewable HTML for lavish |
 | `bin\Test-CrewPrereqs.ps1` | verifies the toolchain; run it if anything behaves oddly |
 | `bin\Get-SessionStart.ps1` | the once-per-session digest behind the `SessionStart` hook, under the harness's inline limit: instructions.md whole and first, version, toolchain problems, what is live or waiting in the fleet and the queue with counts for the rest, what earlier cleanups left behind, what a restart killed and has to be re-armed, the weekly dependency check on a maintainer's installation, a newer release, index counts, and each memory file whole where it fits. Never throws |
+| `bin\Invoke-ChronicleGuard.ps1` | the `Stop` hook that blocks one turn end in the Hand's own checkout once its context crosses a token line, asking for `chronicle` - once per crossing, silent everywhere else, and never blocking on its own failure |
 | `bin\Version.psm1` | the `VERSION` file at the repo root: this installation's version, read and validated in one place, and never fabricated when it cannot be read |
 | `bin\Update.psm1` | the self-update behind `/update`: the four refusals, the latest release tag, the commit subjects between two releases, and the installer run that moves every dependency to the release's pins - and the once-a-day new-release notice the digest prints |
 | `bin\Dependencies.psm1` | the pins in `dependencies.json`: each one read and checked, the installed and the latest published version of each read from the tool that owns it, and whether herdr may be replaced right now |
-| `bin\Update-DependencyPins.ps1` | the weekly pin refresh as data, writing nothing unless told the run is the weekly check: for each pin, the pinned version, the latest published one, and whether moving crosses a breaking line - and the one owner of when that check last ran and whether it is due |
+| `bin\Update-DependencyPins.ps1` | the weekly pin refresh as data, writing nothing unless told the run is the weekly check: for each pin, the pinned version, the latest published one, and whether moving crosses a breaking line, decided by installing a newer version in a scratch directory and calling it the way `bin\` does - and the one owner of when that check last ran and whether it is due |
 | `bin\Memory.psm1` | the startup-memory budget: what the two memory files cost, against what is allowed, and which of them the digest has room to print whole |
 | `bin\Index.psm1` | the data index: write a file and index it in one call, add an entry for a file another tool wrote, read a project's index, count the drift, drop an entry whose file is gone |
 | `bin\DataTidy.psm1` | the data tidy, run only when the Hand runs it: a dry run by default, and with `-Apply` it deletes only a staged copy of closed work whose original is still on disk unchanged - every other file it suspects is reported for the King to decide, never deleted |
@@ -269,7 +276,7 @@ rather than trusting a list; a list here goes stale and has twice.
 | `bin\NightsWatch.psm1` | night's watch's guards: which queued items are provably decided, whether a pull request may be merged now and the head it is bound to, what the usage window says to do next, the gate-commit rescue, the timer across a reset, and the restart prompt |
 | `bin\AwayJournal.psm1` | the away journal: the away flag's `since:` read in one place, one journal opened per away period, one record written as each outcome happens, and a return digest that reads that file or says plainly it could not |
 | `bin\GateRun.psm1` | what a no-mistakes gate run is doing, read from the fields that say so: the run, each step with its own status, whether it is parked and on what, and the findings to decide on - decoded rather than matched, and an output it cannot read comes back as unreadable rather than as a state word |
-| `bin\Watch.ps1`, `bin\Watch.psm1` | the Hand's five watches as short verbs - a worker, the gate run on its branch, both, the worker's report being written, or its request for a cold review - each one background job that prints nothing while it waits and one line naming the outcome and what to do next |
+| `bin\Watch.ps1`, `bin\Watch.psm1` | the Hand's five watches as short verbs - a worker, the gate run on its branch, both, the worker's report being written, or its request for a cold review - and `steer`, which sends a worker its text and then runs the worker watch only where the text was taken; each one background job that prints nothing while it waits and one line naming the outcome and what to do next |
 | `bin\GateRunWait.psm1` | the one wait on a gate run, built on that reader: block until the run moves away from the baseline taken at the first readable read, and say why the wait ended - a read it could not take is counted rather than taken for a change or for quiet, and a timeout is the absence of an outcome rather than one |
 | `bin\WorkItemLink.psm1` | every call that reaches the work item tracker for `writ`: read an item, attach a pull request as a link, move it to the in-review state only from a state the configuration names, discover and cache a repository's GUID, and the re-read that is the only thing that says it worked |
 | `bin\Wait-BackgroundProcess.ps1` | a worker's one wait on a server or long process it started in the background: its log, port and process checked every 30 seconds, ending ready, failed with the line that says why, timed-out at a hard limit, or unreadable. Dispatch copies it beside every brief, and `muster` owns when a worker must use it [rule:muster/background-wait] |
@@ -307,7 +314,12 @@ the King's behalf.
 Invoke `chronicle` when the user invokes `/chronicle`, before a session reset or context
 compaction, or periodically to keep operational memory current. It sweeps this session for durable
 knowledge that exists only in the conversation, routes each finding by the section below, and
-curates the two memory files against their budget. Nothing runs it on your behalf either.
+curates the two memory files against their budget. Nothing runs it on your behalf either, but a
+`Stop` hook, on by default, asks for it: **when a turn end is blocked with a request to run
+`chronicle`, run it, then carry on** - once per crossing of a context token line set below where
+this machine compacts. **Turn it off only on the King's word**, with `enabled: false` in
+`state\chronicle-guard.json`; `bin\Invoke-ChronicleGuard.ps1`'s header owns the file and the line.
+<!-- rule:claude/chronicle-guard -->
 
 `herald` owns output shape, and that shape is **on by default in every session** - the rules are in
 the Escalation and etiquette section below so they apply without it being loaded. Load it only to
@@ -547,8 +559,9 @@ digest reports live, arm a fresh watch - `bin\Watch.ps1` as one background job -
 describes [rule:muster/arm-watch], then say in one line which workers you picked back up.
 
 **The usage pulse and any review surface holding an answer need re-arming in the same breath, and
-both fail where nobody can see them.** The pulse is changed-only, so one that has stopped reads
-exactly like one with nothing to say - the King has twice reported that as "no tokens, no updates".
+both fail where nobody can see them.** The pulse can be quiet for up to an hour, so one that has
+stopped reads like one with nothing to say until an hour passes with no still-on line - the King
+has twice reported that as "no tokens, no updates".
 A poll is a background job too, so a restart leaves the surface live with his answer queued on it,
 which reads exactly like a King who has not answered yet. The digest's `RE-ARM:` section carries
 the pulse's arming command and names every surface still worth re-polling, so neither depends on
@@ -561,8 +574,9 @@ feedback over on the next poll whatever the session's state, so that one is poll
 it and then not re-armed. What the list cannot cover is a session open with nothing queued: the
 store records no field saying a poll was armed, so the digest says so rather than guessing.
 
-**Say in one line that the pulse is on when you arm it.** Silence is the pulse working, and a
-reader with no line saying it started has nothing to tell that apart from a pulse that never did.
+**Say in one line that the pulse is on when you arm it.** Silence under an hour is the pulse
+working, and a reader with no line saying it started has nothing to tell that apart from a pulse
+that never did.
 
 **The digest prints that command whatever the King's own instructions say**, because nothing in
 `bin\` reads them. So the off switch stays exactly where Escalation and etiquette puts it - his
@@ -712,7 +726,8 @@ early question settles which.
 
 **The usage pulse is on by default, so arm it once a session and relay its line as it comes.** It is
 one line - how much of the usage window is spent, how many workers are running, a few words on each -
-and it speaks only when something has changed, so a silent interval is it working. `vigil` owns the
+and it speaks when something has changed, plus one still-on line after each full quiet hour
+[rule:vigil/still-on-line], so a silent interval under an hour is it working. `vigil` owns the
 shape, the switch and the cadence, and `bin\Usage.psm1` owns the command. Two things it is not: it is
 not yours to paraphrase into a paragraph, and it is not a licence to narrate - a line you compose
 yourself between pulses is the progress narration hard rule 6 forbids. **The King turns it off with a

@@ -226,8 +226,10 @@ Code session started here reads.
 gate, `lavish-axi` and `tasks-axi` that this release was verified with, and the
 oldest Claude Code it needs. The installer reports each one against what you have, and
 `.\install.ps1 -SyncPins` moves each to its pin - never past it, only the copies the installer
-itself owns, and never herdr while its server is running. `/update` runs that for you after it moves
-to a new release.
+itself owns, and never herdr while its server is running. The review gate's background service is
+stopped for its move and started again. While a gate run is in progress the move is refused rather
+than breaking that run - let it finish, then run `.\install.ps1 -SyncPins` again.
+`/update` runs that for you after it moves to a new release.
 
 ### Talk to it
 
@@ -367,7 +369,8 @@ tools\herdr\            herdr at its pinned version, SHA-256 verified by the ins
 docs\                   the architecture decisions worth keeping
 .no-mistakes.yaml       the branch kingshand's own work integrates into - dev, which every pull
                         request targets and every worker branches from, deliberately not the
-                        branch a fresh clone lands on
+                        branch a fresh clone lands on - and the review gate's guidance for
+                        tests\Docs.Tests.ps1
 instructions.example.md the template install.ps1 copies to instructions.md
 bootstrap.ps1           the one-line install: clones this repository, checks out the latest release
                         and runs install.ps1 there

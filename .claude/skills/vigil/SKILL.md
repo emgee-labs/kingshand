@@ -1,6 +1,6 @@
 ---
 name: vigil
-description: Owns the usage pulse, and it is on by default - one line saying how much of the usage window is spent and what each live worker is doing, printed only when something has changed. Load this only to change that: when the user asks what the pulse is, asks to turn it off or back on for this session, asks for a different cadence, asks why they have heard nothing, or invokes /vigil. Also holds why a dispatch is refused near the limit, why a usage reading that could not be taken never blocks one, and why a window held at its limit still does.
+description: Owns the usage pulse, and it is on by default - one line saying how much of the usage window is spent and what each live worker is doing, printed when something has changed, plus one still-on line after each full quiet hour. Load this only to change that: when the user asks what the pulse is, asks to turn it off or back on for this session, asks for a different cadence, asks why they have heard nothing, or invokes /vigil. Also holds why a dispatch is refused near the limit, why a usage reading that could not be taken never blocks one, and why a window held at its limit still does.
 ---
 
 # Vigil
@@ -63,13 +63,54 @@ Nothing is guarded by these digits - the refusal compares the exact figure, neve
 Three things it never does. It never invents a percentage: where nothing could be read at all the
 line opens `usage unknown` and says nothing more confident than that - the Hand's own rule for any
 figure [rule:claude/say-only-what-is-established]. It never invents a phase: a
-worker whose phase cannot be worked out is reported as `phase not known` rather than guessed at or
-quietly dropped. And it never speaks when nothing has changed - a silent interval is the pulse
-working, not the pulse broken.
+stage it does not recognise is reported as `phase not known`, and a gate run it cannot read as
+`phase unreadable`, rather than guessed at or quietly dropped. And it never narrates:
+apart from the still-on line below, it never speaks when nothing has changed.
 
 **It takes no reading while no worker is running**, and the line says so -
 `usage not read while nothing runs - nothing running`. The number barely moves with nothing
 spending it, and the first dispatch takes its own fresh reading before it starts.
+
+**Running means a helper live right now, never a stage in the record.** A worker is counted and
+named only while the liveness reader lists its helper and its work is not over. Work merged,
+reported or failed is left out even while its helper waits for cleanup - counting it once printed
+`8 running` with one helper working - and so is a record still saying it is working for a helper
+that is gone. **Where liveness cannot be read the line says `running count unknown` and what could
+not be read**, never a number and never `nothing running`, and it takes a reading, because a helper
+may be spending. Where liveness cannot be read but the record holds no unfinished work, nothing
+kingshand dispatched can be running, so the line says `nothing running` and takes no reading.
+`Get-UsageRunning` in `bin\Usage.psm1` owns the join.
+
+**A worker still on its own work takes its phase from its own gate run, never from the stage it
+was dispatched at.** Nothing writes a worker's progress back to its record, so a record saying
+`dispatched` once had the pulse call a worker on its second review-gate park `starting`. While the
+record is at `dispatched` or `implementing`, the gate run on the worker's own branch decides:
+`running checks` or `checks parked on a decision` while a run is in progress, and `working` where
+its branch has no run in progress - a run that has finished is history, because the branch outlives
+it. **A gate that cannot be read says `phase unreadable`**, never the stage it replaces.
+Once the Hand has moved the record on, the record answers. `Get-WorkerPhrase` owns the mapping.
+
+## The still-on line
+
+<!-- rule:vigil/still-on-line -->
+**Once a full hour passes with nothing said, the pulse says one still-on line, then waits another
+full quiet hour before the next:**
+
+```
+still on, nothing new since 14:05 - 2 running
+```
+
+It names the local time of the last real line - with the day, where that was not today - and how
+many workers are running, `nothing running`, or `running count unknown`. A pulse that has died
+and a pulse with nothing to say both print nothing, and the King read that silence as breakage
+three times; one line an hour is what tells them apart. So **a silent interval under an hour is
+the pulse working, and an hour with no line at all is a pulse that has stopped** - re-arm it as
+`## Arming it` says.
+
+A still-on line is not a change. It moves only the quiet hour's clock, never what the pulse compares
+against, so a real change after it still speaks at once - and every real change speaks at once
+regardless of the hour. It takes no reading of its own: the tick that says it reads exactly what any
+tick reads, which is nothing at all while nothing runs. Relay it like any other pulse line.
 
 ## Where the number comes from
 
@@ -100,12 +141,12 @@ process reaches nobody, which is the same failure as a wait nothing is watching.
 something anybody has to remember.** `CLAUDE.md`'s Recovery section owns the rule
 [rule:claude/recovery]; this owns what
 the job itself does. A restart kills the job along with every other one the last session armed, and
-because the pulse is changed-only there is nothing to notice - which is how "no tokens, no updates"
-was reported twice in one day.
+because the pulse can be quiet for up to an hour there is nothing to notice until that hour has gone
+by with no still-on line - which is how "no tokens, no updates" was reported twice in one day.
 
 **No count, ever - it runs until the session ends.** That is the default, and the reason is that
 a session runs for hours: `-Count 3` at the default cadence is fifteen minutes, and
-what follows the third tick is silence indistinguishable from a pulse with nothing to say. Any
+what follows the third tick is silence that no still-on line will ever break. Any
 finite count is a promise to go quiet at a moment nobody will notice.
 
 Five minutes between pulses by default, and two once a reading is at or above 85 percent - the
@@ -116,8 +157,8 @@ different cadence, and `bin\Usage.psm1` owns every other parameter and what it d
 **Say in one line that it is on when you arm it.** The first tick speaks whatever the reading is,
 because there is nothing yet to compare it against, so that line arrives on its own - but a reader
 who was never told the pulse started has no way to tell the quiet that follows from a pulse that
-never ran. One line, at arming time, and nothing further: making a quiet pulse legible in general
-is somebody else's piece of work and deliberately not this one.
+never ran. One line, at arming time, and nothing further from you: after that, the pulse's own
+still-on line is what keeps a quiet hour legible.
 
 This one polls on a timer, and that is not the worker-wait rule being broken. A wait on a worker is
 an event and must never be a loop - `muster` Step 4 owns that [rule:muster/arm-watch]. "Nothing

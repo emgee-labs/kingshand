@@ -16,10 +16,30 @@ Set-StrictMode -Version Latest
 #      removed. A commit is safe when it is on a remote branch, or already merged into the local
 #      branch the worker was cut from - the crew record's base with a leading `origin/` stripped,
 #      so `origin/dev` is checked as `dev` - because merged work is landed work, and a local-only
-#      project lands by merging and never pushes. Where the base is empty or that local branch does
-#      not exist, only the remote test counts; a base that cannot be read is never taken as safe.
+#      project lands by merging and never pushes. A base written as a commit id - a cold
+#      reviewer's is the commit under review, often on no remote yet - is safe along with
+#      everything reachable from it, because the base is where the copy started and never its own
+#      work; that holds with or without a remote. Only a hex id is read as a commit, so a symbolic
+#      name such as HEAD vouches for nothing. Where the base is empty, or names no local branch and
+#      no commit, only the remote test counts; a base that cannot be read is never taken as safe.
 #      The kingshand gate's own `no-mistakes` remote is not counted as a remote here: it is a local
 #      repository on this machine, and a commit only there has not reached a server.
+#      A commit that fails those tests by hash is still safe when its content is already in the
+#      base branch, because the review gate rewrites a helper's commits before it pushes and a
+#      squash merge makes new ones, so landed work routinely carries a hash no remote has. The base
+#      branch is origin's copy of it, fetched read-only first under a hard time limit, where the
+#      base is written `origin/<branch>` and the repository has an origin; otherwise the local
+#      branch. Git answers both content questions: `git cherry` finds a commit whose patch the
+#      base already holds, and a commit none of whose own paths differ between the base and the
+#      copy's tip holds nothing the base lacks. A commit that touches no path is never vouched for this way. A base that
+#      names a commit, or no branch at all, has no content test. A fetch or read that fails keeps
+#      the copy with the reason `its base <base> could not be ...`, never as landed.
+#      Dispatch writes .claude/settings.local.json into every copy, and where a project tracks
+#      that file, or neither tracks nor ignores it, dispatch's own write reads as a change. It is
+#      left out of the uncommitted check only while ClaudeWorkspace.psm1's record says the file
+#      still holds exactly what dispatch wrote and git reads it as modified or untracked, nothing
+#      staged. Any other change to it is the worker's and keeps the copy; so does a missing or
+#      unreadable record, by name, because nothing then says what dispatch wrote.
 #   3. Stop the agent if one is alive in the copy - found by its cwd, never by the dispatched id,
 #      because herdr cuts a long name to 25 characters plus a hash and a stop against the long name
 #      reports success having done nothing. Stop-HerdrAgent exits with `/exit` and never kills; a
@@ -34,7 +54,10 @@ Set-StrictMode -Version Latest
 #      folder, and the copy is kept.
 #   5. Close the worker's workspace when its pane was the last one in it. A workspace holding a
 #      live agent is never closed.
-#   6. `git worktree remove`, never with --force, so git refuses a dirty tree a second time.
+#   6. Put dispatch's own settings file back - to what the project tracks, or deleted where it
+#      tracks none - only now, once nothing runs under it, and only after the record is checked
+#      once more. Then `git worktree remove`, never with --force, so git refuses a dirty tree a
+#      second time.
 #   7. Check the folder is actually gone. Where git dropped the worktree but the folder stayed - a
 #      handle still open on it - delete the folder once no pane holds it, long paths included. A
 #      folder git no longer lists is deleted only when it has no `.git` entry of any kind and its
@@ -53,6 +76,19 @@ Set-StrictMode -Version Latest
 #
 # A worker recorded with `checkout` has no copy: it goes to Stop-CheckoutWorker in
 # ClaudeWorkspace.psm1 and nothing here runs on it.
+#
+# A HELPER'S COLD REVIEWER GOES WITH IT AT THE LATEST. Every committed change is reviewed by a
+# second worker recorded as ColdReview.psm1's Get-ColdReviewerId names it, with its own copy and
+# agent. `muster` cleans it up once its findings are handed back, and that is a step the Hand can
+# miss: left behind, a reviewer sits idle holding a dispatch slot. So this is the backstop: once
+# Remove-WorkerCopy has removed a helper, it runs Remove-ColdReviewer on it, and
+# Complete-MergeCloseOut runs Remove-ColdReviewer itself for a helper already cleaned up before the
+# merge. The reviewer is found from the crew record under that id and nothing else, never from a
+# folder name, and is cleaned through this same order with every refusal above. It is left alone,
+# with its reason, while its findings have not been handed back to the helper - a reviewer is never
+# cleaned up before that - while its agent's state, read through Get-HerdrAgentState, is anything
+# but idle or done, and while herdr cannot be read, because a state that could not be read is never
+# taken for a finished one.
 #
 # WHAT "KINGSHAND DISPATCHED IT" MEANS. A folder under a registered project's .claude\worktrees is
 # kingshand's when its name is a crew.json worker id or data\<name>\brief.md exists - crew.json alone
@@ -77,11 +113,14 @@ Import-Module (Join-Path $PSScriptRoot 'ClaudeWorkspace.psm1')
 Import-Module (Join-Path $PSScriptRoot 'GateRun.psm1')
 Import-Module (Join-Path $PSScriptRoot 'NightsWatch.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Index.psm1')
+Import-Module (Join-Path $PSScriptRoot 'ColdReview.psm1')
 
 # The label New-HerdrPane gives every workspace dispatch creates.
 $script:WorkspaceLabel = 'kingshand'
 # The review gate's own remote, which is a repository on this machine rather than a server.
 $script:GateRemote = 'no-mistakes'
+# The settings file dispatch writes into every copy, as git names it from the copy's root.
+$script:DispatchSettings = '.claude/settings.local.json'
 # The top-level entries a folder git no longer lists may hold and still be deleted unread.
 $script:BuildOutput = @('node_modules', 'bin', 'obj', '.angular', 'dist', 'build', 'out', 'target',
                         '.next', '.nuxt', 'coverage', '.turbo', '.cache')
@@ -91,15 +130,17 @@ function Get-TeardownDefaultPath {
     Join-Path (Get-KingshandHome) $Leaf
 }
 
+# -Raw keeps stdout alone and untrimmed, for an answer whose leading space is part of a field.
 function Invoke-TeardownGit {
-    param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string[]]$Arguments)
+    param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string[]]$Arguments, [switch]$Raw)
 
     $PSNativeCommandUseErrorActionPreference = $false
-    $out  = & git -C $Directory @Arguments 2>&1
+    $out  = if ($Raw) { & git -C $Directory @Arguments 2>$null } else { & git -C $Directory @Arguments 2>&1 }
     $code = $LASTEXITCODE
     $global:LASTEXITCODE = 0
     $text = (@($out) | ForEach-Object { "$_" }) -join "`n"
-    [pscustomobject]@{ ok = ($code -eq 0); text = $text.Trim(); code = $code }
+    if (-not $Raw) { $text = $text.Trim() }
+    [pscustomobject]@{ ok = ($code -eq 0); text = $text; code = $code }
 }
 
 function ConvertTo-TeardownPath {
@@ -150,9 +191,9 @@ function Test-TeardownRegistered {
     $false
 }
 
-# How many commits reachable from $Rev are not yet safe by step 2's test, or $null where git could
-# not say.
-function Get-UnpushedCount {
+# The commits reachable from $Rev that are not yet safe by hash, by step 2's test, as one list of
+# ids, or $null where git could not say.
+function Get-UnsafeCommits {
     param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string]$Rev, [string]$Base = '')
 
     # The pattern carries no refs/remotes/ prefix: git matches an --exclude given to --remotes
@@ -163,37 +204,273 @@ function Get-UnpushedCount {
         $ref = "refs/heads/$local"
         if ((Invoke-TeardownGit -Directory $Directory -Arguments @('rev-parse', '--verify', '--quiet', $ref)).ok) { $not += $ref }
     }
-    $r = Invoke-TeardownGit -Directory $Directory -Arguments (@('rev-list', '--count', $Rev, '--not') + $not)
+    # A base written as a commit id - a cold reviewer's is the commit under review - names that
+    # commit. Only a hex id is read this way, so a symbolic name such as HEAD, which in the copy is
+    # the worker's own tip, never vouches for anything.
+    if ($Base -match '^[0-9a-fA-F]{4,64}$') {
+        $c = Invoke-TeardownGit -Directory $Directory -Arguments @('rev-parse', '--verify', '--quiet', "$Base^{commit}")
+        if ($c.ok -and $c.text -match '^[0-9a-f]{40,64}$') { $not += $c.text }
+    }
+    $r = Invoke-TeardownGit -Directory $Directory -Raw -Arguments (@('rev-list', $Rev, '--not') + $not)
     if (-not $r.ok) { return $null }
-    $n = 0
-    if (-not [int]::TryParse($r.text, [ref]$n)) { return $null }
-    $n
+    $list = [System.Collections.Generic.List[object]]::new()
+    foreach ($line in ($r.text -split "`n")) {
+        $id = $line.Trim()
+        if (-not $id) { continue }
+        if ($id -notmatch '^[0-9a-f]{40,64}$') { return $null }
+        $list.Add($id)
+    }
+    return , $list
 }
 
-# Whether a copy git still lists may be removed: '' when it may, otherwise the reason it is kept.
-function Get-CopyRefusal {
-    param([Parameter(Mandatory)][string]$CopyPath, [string]$Base = '')
+# The branch a base names that its content can be looked for in, by step 2's rule, or $null where
+# it names none: `origin/<b>` is origin's own copy of <b>, fetched first, where the repository has
+# an origin; otherwise the local branch, which is current as it stands.
+function Resolve-ContentBase {
+    param([Parameter(Mandatory)][string]$Directory, [string]$Base = '')
 
-    $status = Invoke-TeardownGit -Directory $CopyPath -Arguments @('status', '--porcelain')
-    if (-not $status.ok) { return "git could not read its status, so it is kept unread: $($status.text)" }
+    if (-not $Base -or $Base -match '^[0-9a-fA-F]{4,64}$') { return $null }
+    $branch = $Base -replace '^origin/', ''
+    if ($Base -ne $branch -and
+        (Invoke-TeardownGit -Directory $Directory -Arguments @('remote', 'get-url', 'origin')).ok) {
+        return [pscustomobject]@{ ref = "refs/remotes/origin/$branch"; fetch = $branch }
+    }
+    $ref = "refs/heads/$branch"
+    if (-not (Invoke-TeardownGit -Directory $Directory -Arguments @('rev-parse', '--verify', '--quiet', $ref)).ok) { return $null }
+    [pscustomobject]@{ ref = $ref; fetch = '' }
+}
+
+# Updates origin's copy of one branch from the server, read-only there. '' when it did, otherwise
+# what went wrong. The child runs with git's and the credential manager's prompts turned off, and
+# whatever the transport - a login wanted, an ssh host key or passphrase asked for, a connection
+# that stalls - it is killed once it has run $script:FetchTimeoutSeconds, as Update.psm1's remote
+# read is.
+$script:FetchTimeoutSeconds = 60
+function Update-ContentBase {
+    param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string]$Branch)
+
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $git) { return 'git is not on PATH' }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName               = $git.Source
+    $psi.UseShellExecute        = $false
+    $psi.CreateNoWindow         = $true
+    $psi.RedirectStandardInput  = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError  = $true
+    $psi.Environment['GIT_TERMINAL_PROMPT'] = '0'
+    $psi.Environment['GCM_INTERACTIVE']     = 'never'
+    foreach ($a in @('-C', $Directory, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin',
+                     "+refs/heads/$($Branch):refs/remotes/origin/$Branch")) {
+        $psi.ArgumentList.Add($a)
+    }
+    try { $p = [System.Diagnostics.Process]::Start($psi) } catch { return $_.Exception.Message }
+    try {
+        $p.StandardInput.Close()
+        # Both streams are read before the wait, so a full pipe cannot hold the child up.
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($script:FetchTimeoutSeconds * 1000)) {
+            try { $p.Kill($true) } catch { }
+            return "origin did not answer within $($script:FetchTimeoutSeconds) seconds"
+        }
+        $null = [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($outTask, $errTask), 5000)
+        if ($p.ExitCode -eq 0) { return '' }
+        $err = if ($errTask.IsCompletedSuccessfully) { ("$($errTask.Result)" -replace '\s+', ' ').Trim() } else { '' }
+        if ($err) { return $err }
+        "exit $($p.ExitCode)"
+    } finally { $p.Dispose() }
+}
+
+# git's NUL-separated list of path names, as a set. $null where git could not answer.
+function Get-TeardownPathSet {
+    param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string[]]$Arguments)
+
+    $r = Invoke-TeardownGit -Directory $Directory -Raw -Arguments $Arguments
+    if (-not $r.ok) { return $null }
+    $set = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($p in ($r.text -split "`0")) {
+        $name = $p.Trim("`n")
+        if ($name) { $null = $set.Add($name) }
+    }
+    , $set
+}
+
+# How many commits reachable from $Rev are not yet safe by step 2's test, judged by hash first and
+# then by content, as the header owns.
+#
+#   .count  the number, or $null where it could not be read
+#   .why    where .count is $null, what could not be read, or '' where git said nothing more
+#
+# $Fetched holds the bases already fetched in this cleanup, so one cleanup fetches each once; every
+# caller passes the one set Invoke-CopyTeardown makes.
+function Get-UnlandedCount {
+    param(
+        [Parameter(Mandatory)][string]$Directory,
+        [Parameter(Mandatory)][string]$Rev,
+        [string]$Base = '',
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.HashSet[string]]$Fetched
+    )
+
+    $say = { param($count, $why) [pscustomobject]@{ count = $count; why = $why } }
+    $unsafe = Get-UnsafeCommits -Directory $Directory -Rev $Rev -Base $Base
+    if ($null -eq $unsafe) { return & $say $null '' }
+    if ($unsafe.Count -eq 0) { return & $say 0 '' }
+
+    $target = Resolve-ContentBase -Directory $Directory -Base $Base
+    if ($null -eq $target) { return & $say $unsafe.Count '' }
+    $unread = { param($what) & $say $null "its base $Base $what - whether its commits already landed is unread" }
+    if ($target.fetch) {
+        if (-not $Fetched.Contains($Base)) {
+            $err = Update-ContentBase -Directory $Directory -Branch $target.fetch
+            if ($err) { return & $unread "could not be fetched ($err)" }
+            $null = $Fetched.Add($Base)
+        }
+        # The fetch may have brought the very commits in by hash.
+        $unsafe = Get-UnsafeCommits -Directory $Directory -Rev $Rev -Base $Base
+        if ($null -eq $unsafe) { return & $say $null '' }
+        if ($unsafe.Count -eq 0) { return & $say 0 '' }
+    }
+    $ref = $target.ref
+    if (-not (Invoke-TeardownGit -Directory $Directory -Arguments @('rev-parse', '--verify', '--quiet', "$ref^{commit}")).ok) {
+        return & $unread 'could not be read'
+    }
+
+    # A commit whose patch git finds already applied in the base, whatever its hash.
+    $cherry = Invoke-TeardownGit -Directory $Directory -Raw -Arguments @('cherry', $ref, $Rev)
+    if (-not $cherry.ok) { return & $unread "could not be compared by patch (exit $($cherry.code))" }
+    $applied = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($line in ($cherry.text -split "`n")) {
+        $l = $line.Trim()
+        if (-not $l) { continue }
+        if ($l -notmatch '^([+-]) ([0-9a-f]{40,64})$') { return & $unread 'was compared by patch in a shape this cannot read' }
+        if ($Matches[1] -eq '-') { $null = $applied.Add($Matches[2]) }
+    }
+
+    # Every path that differs between the base and the copy's own tip. A commit whose own paths are
+    # none of them holds nothing the base lacks - the squash-merged case, where no patch matches.
+    $differs = Get-TeardownPathSet -Directory $Directory -Arguments @('diff', '--name-only', '-z', '--no-renames', $ref, $Rev)
+    if ($null -eq $differs) { return & $unread 'could not be compared with it' }
+    $unlanded = 0
+    foreach ($c in $unsafe) {
+        if ($applied.Contains($c)) { continue }
+        $paths = Get-TeardownPathSet -Directory $Directory -Arguments @(
+            'show', '--format=', '--name-only', '-z', '--no-renames', '--diff-merges=first-parent', $c)
+        if ($null -eq $paths) { return & $unread "could not be compared with commit $c" }
+        # A commit that touches no path holds nothing to find, so nothing vouches for it.
+        if ($paths.Count -eq 0) { $unlanded++; continue }
+        foreach ($p in $paths) {
+            if ($differs.Contains($p)) { $unlanded++; break }
+        }
+    }
+    & $say $unlanded ''
+}
+
+# Whether the settings file dispatch writes into every copy reads as a change, and if so whether
+# that change is dispatch's own, by step 2's rule.
+#
+#   .why   '' or the reason the copy is kept
+#   .edit  '' where the file reads as no change; tracked or untracked where it is dispatch's own
+#          write, to be put back or deleted at step 6
+function Get-DispatchSettingsEdit {
+    param([Parameter(Mandatory)][string]$CopyPath)
+
+    $say = { param($why, $edit) [pscustomobject]@{ why = $why; edit = $edit } }
+    $file = $script:DispatchSettings
+    # git's NUL-separated status records, each `XY <path>`, untrimmed so a leading space survives.
+    $s = Invoke-TeardownGit -Directory $CopyPath -Raw -Arguments @(
+        'status', '--porcelain=v1', '-z', '--untracked-files=all', '--', $file)
+    if (-not $s.ok) { return & $say "git could not read the status of its $file, so it is kept unread (exit $($s.code))" '' }
+    $records = @($s.text -split "`0" | Where-Object { $_ })
+    if ($records.Count -eq 0) { return & $say '' '' }
+    if ($records.Count -ne 1 -or $records[0].Length -lt 4) {
+        return & $say "git answered the status of its $file in a shape this cannot read, so it is kept" ''
+    }
+    $xy = $records[0].Substring(0, 2)
+    $edit = switch -CaseSensitive ($xy) { ' M' { 'tracked' } '??' { 'untracked' } default { '' } }
+    if (-not $edit) {
+        return & $say ("its $file reads '$xy' in git status - staged, deleted or otherwise changed " +
+                       "beyond the file dispatch writes - so the change is the worker's") ''
+    }
+
+    $state = Get-WorkerSettingsState -WorktreePath $CopyPath
+    switch ($state.state) {
+        'as-written' { return & $say '' $edit }
+        'changed'    { return & $say "its $file was changed after dispatch wrote it, so the change is the worker's - $($state.detail)" '' }
+        'no-record'  { return & $say "its $file reads as changed and no record says what dispatch wrote there, so it is kept - check it by hand ($($state.detail))" '' }
+        default      { return & $say "the record of what dispatch wrote to its $file could not be read, so it is kept - $($state.detail)" '' }
+    }
+}
+
+# Step 6's first half: puts dispatch's own settings file back to what the project tracks, or deletes
+# it where the project does not track it, after checking once more that it is still exactly what
+# dispatch wrote. '' when it went, otherwise the reason the copy is kept.
+function Restore-DispatchSettings {
+    param([Parameter(Mandatory)][string]$CopyPath, [Parameter(Mandatory)][string]$Edit, $Removed)
+
+    $file = $script:DispatchSettings
+    $state = Get-WorkerSettingsState -WorktreePath $CopyPath
+    if ($state.state -ne 'as-written') {
+        return "its $file is no longer what dispatch wrote, so it is kept - $($state.detail)"
+    }
+    if ($Edit -eq 'tracked') {
+        $r = Invoke-TeardownGit -Directory $CopyPath -Arguments @('checkout', '--', $file)
+        if (-not $r.ok) { return "git could not put its $file back to what the project tracks: $($r.text)" }
+        $Removed.Add("settings $file restored to what the project tracks")
+        return ''
+    }
+    try { Remove-Item -LiteralPath (Join-Path $CopyPath $file) -Force -ErrorAction Stop }
+    catch { return "its $file could not be deleted ($($_.Exception.Message))" }
+    $Removed.Add("settings $file deleted, as the project does not track it")
+    ''
+}
+
+# Whether a copy git still lists may be removed.
+#
+#   .why       '' when it may, otherwise the reason it is kept
+#   .settings  Get-DispatchSettingsEdit's .edit, for step 6
+function Get-CopyRefusal {
+    param(
+        [Parameter(Mandatory)][string]$CopyPath,
+        [string]$Base = '',
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.HashSet[string]]$Fetched
+    )
+
+    $say = { param($why, $settings) [pscustomobject]@{ why = $why; settings = $settings } }
+    $settings = Get-DispatchSettingsEdit -CopyPath $CopyPath
+    if ($settings.why) { return & $say $settings.why '' }
+    $statusArgs = @('status', '--porcelain')
+    if ($settings.edit) {
+        # Every other path, listed file by file so an untracked .claude folder holding something
+        # beside dispatch's file still counts.
+        $statusArgs += @('--untracked-files=all', '--', '.', ":(exclude)$($script:DispatchSettings)")
+    }
+    $status = Invoke-TeardownGit -Directory $CopyPath -Arguments $statusArgs
+    if (-not $status.ok) { return & $say "git could not read its status, so it is kept unread: $($status.text)" '' }
     if ($status.text) {
         $n = @($status.text -split "`n" | Where-Object { $_.Trim() }).Count
-        return "it has uncommitted changes ($n paths)"
+        return & $say "it has uncommitted changes ($n paths)" ''
     }
-    $unpushed = Get-UnpushedCount -Directory $CopyPath -Rev 'HEAD' -Base $Base
-    if ($null -eq $unpushed) { return 'git could not say whether its commits are on a remote, so it is kept' }
-    if ($unpushed -gt 0) { return "$unpushed commits on it are on no remote branch nor merged into its base" }
-    ''
+    $unlanded = Get-UnlandedCount -Directory $CopyPath -Rev 'HEAD' -Base $Base -Fetched $Fetched
+    if ($null -eq $unlanded.count) {
+        if ($unlanded.why) { return & $say "$($unlanded.why), so it is kept" '' }
+        return & $say 'git could not say whether its commits are on a remote, so it is kept' ''
+    }
+    if ($unlanded.count -gt 0) { return & $say "$($unlanded.count) commits on it are on no remote branch nor merged into its base" '' }
+    & $say '' $settings.edit
 }
 
 # Whether a folder git no longer lists may be deleted, by the rule this module's header owns.
 function Test-UnlistedCopyRemovable {
-    param([string]$CopyPath, [string]$RepoPath, [string]$Branch, [string]$Stage, [string]$Base)
+    param(
+        [string]$CopyPath, [string]$RepoPath, [string]$Branch, [string]$Stage, [string]$Base,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.HashSet[string]]$Fetched
+    )
 
     try { $entries = @(Get-ChildItem -LiteralPath $CopyPath -Force -ErrorAction Stop) } catch { return $false }
     if (@($entries | Where-Object { $script:BuildOutput -notcontains $_.Name }).Count -eq 0) { return $true }
     if (-not (Test-CrewStageOver -Stage $Stage) -or -not $Branch) { return $false }
-    0 -eq (Get-UnpushedCount -Directory $RepoPath -Rev "refs/heads/$Branch" -Base $Base)
+    0 -eq (Get-UnlandedCount -Directory $RepoPath -Rev "refs/heads/$Branch" -Base $Base -Fetched $Fetched).count
 }
 
 function Test-KingshandDispatched {
@@ -361,16 +638,19 @@ function Invoke-CopyTeardown {
     $exists = Test-Path -LiteralPath $copy
     $isRegistered = Test-TeardownRegistered -Registered $registered -Path $copy
 
-    # 2. Refuse before touching anything.
+    # 2. Refuse before touching anything. Each base is fetched once in a cleanup, not per check.
+    $fetched = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $settingsEdit = ''
     if ($exists -and $isRegistered) {
-        $why = Get-CopyRefusal -CopyPath $copy -Base $Base
-        if ($why) { & $keep $why; return & $result $false }
+        $refusal = Get-CopyRefusal -CopyPath $copy -Base $Base -Fetched $fetched
+        if ($refusal.why) { & $keep $refusal.why; return & $result $false }
+        $settingsEdit = $refusal.settings
     } elseif ($exists) {
         if (Test-Path -LiteralPath (Join-Path $copy '.git') -PathType Container) {
             & $keep 'it holds a repository of its own rather than a worktree, so git cannot vouch for it'
             return & $result $false
         }
-        if (-not (Test-UnlistedCopyRemovable -CopyPath $copy -RepoPath $repo -Branch $Branch -Stage $Stage -Base $Base)) {
+        if (-not (Test-UnlistedCopyRemovable -CopyPath $copy -RepoPath $repo -Branch $Branch -Stage $Stage -Base $Base -Fetched $fetched)) {
             & $keep 'unlisted folder still holds files - check it by hand'
             return & $result $false
         }
@@ -400,8 +680,12 @@ function Invoke-CopyTeardown {
     $why = Close-CopyPanes -Copy $copy -RecordedPaneId $RecordedPaneId -Removed $removed -Kept $kept
     if ($why) { & $keep $why; return & $result $false }
 
-    # 6. git worktree remove, never forced.
+    # 6. Dispatch's own settings file put back, then git worktree remove, never forced.
     if ($exists -and $isRegistered) {
+        if ($settingsEdit) {
+            $why = Restore-DispatchSettings -CopyPath $copy -Edit $settingsEdit -Removed $removed
+            if ($why) { & $keep $why; return & $result $false }
+        }
         $rm = Invoke-TeardownGit -Directory $repo -Arguments @('worktree', 'remove', $copy)
         $again = Get-RegisteredCopies -RepoPath $repo
         if (-not $again.ok) { & $keep "git could not confirm the removal - $($again.error)"; return & $result $false }
@@ -427,11 +711,12 @@ function Invoke-CopyTeardown {
     if ($Branch) {
         $has = Invoke-TeardownGit -Directory $repo -Arguments @('rev-parse', '--verify', '--quiet', "refs/heads/$Branch")
         if ($has.ok) {
-            $unpushed = Get-UnpushedCount -Directory $repo -Rev "refs/heads/$Branch" -Base $Base
-            if ($null -eq $unpushed) {
-                $kept.Add([pscustomobject]@{ what = "branch $Branch"; why = 'git could not say whether its commits are on a remote' })
-            } elseif ($unpushed -gt 0) {
-                $kept.Add([pscustomobject]@{ what = "branch $Branch"; why = "$unpushed commits on it are on no remote branch nor merged into its base" })
+            $unlanded = Get-UnlandedCount -Directory $repo -Rev "refs/heads/$Branch" -Base $Base -Fetched $fetched
+            if ($null -eq $unlanded.count) {
+                $why = if ($unlanded.why) { $unlanded.why } else { 'git could not say whether its commits are on a remote' }
+                $kept.Add([pscustomobject]@{ what = "branch $Branch"; why = $why })
+            } elseif ($unlanded.count -gt 0) {
+                $kept.Add([pscustomobject]@{ what = "branch $Branch"; why = "$($unlanded.count) commits on it are on no remote branch nor merged into its base" })
             } else {
                 $del = Invoke-TeardownGit -Directory $repo -Arguments @('branch', '-D', $Branch)
                 if ($del.ok) { $removed.Add("branch $Branch") }
@@ -443,12 +728,14 @@ function Invoke-CopyTeardown {
     & $result $gone
 }
 
-# Tears one recorded worker down, in the order this module's header owns, and records it.
+# Tears one recorded worker down, in the order this module's header owns, and records it - and then
+# its cold reviewer, as the header says.
 #
 #   .id        the worker
 #   .outcome   removed - the copy and its panes are gone; kept - something stopped it, see .kept
 #   .removed   what went: worker, panes, workspace, copy, branch
 #   .kept      what stayed, each with .what and .why
+#   .reviewer  Remove-ColdReviewer's answer for this worker's cold reviewer
 #
 # Throws only for a worker crew.json does not know. Everything else is an answer.
 function Remove-WorkerCopy {
@@ -458,6 +745,106 @@ function Remove-WorkerCopy {
         # The crew record. Every real caller takes the installation's own; tests point it elsewhere.
         [string]$StatePath = (Get-TeardownDefaultPath 'state\crew.json')
     )
+
+    $r = Remove-OneWorkerCopy -WorkerId $WorkerId -StatePath $StatePath
+    $leave = if ($r.outcome -eq 'removed') { '' }
+             else { "its helper $WorkerId was kept, so the reviewer stays with it" }
+    $r | Add-Member -NotePropertyName reviewer -NotePropertyValue (
+        Remove-ColdReviewer -WorkerId $WorkerId -StatePath $StatePath -LeaveBecause $leave)
+    $r
+}
+
+# Cleans up one helper's cold reviewer, as this module's header says, through the same teardown its
+# helper had. Run by Remove-WorkerCopy once the helper is removed, and by Complete-MergeCloseOut for
+# a helper already cleaned up.
+#
+#   .id       the reviewer's id, as Get-ColdReviewerId names it
+#   .status   none            no reviewer is recorded for this helper
+#             already-removed the reviewer's record says its cleanup already finished
+#             removed         the reviewer's copy is gone; .cleanup says what went
+#             kept            the teardown refused something; .cleanup.kept says what and why
+#             left            nothing was touched, and .detail says why
+#   .detail   one line saying what happened
+#   .cleanup  the teardown's own answer, or $null where it did not run
+#
+# Throws only for a helper crew.json does not know.
+function Remove-ColdReviewer {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$WorkerId,
+        [string]$StatePath = (Get-TeardownDefaultPath 'state\crew.json'),
+        # Why the reviewer must be left exactly as it is - its helper was not cleaned up. Every
+        # caller whose helper did go passes nothing, which is the ordinary case.
+        [string]$LeaveBecause = ''
+    )
+
+    $state = Import-CrewState -Path $StatePath
+    $rec = Get-CrewWorker -State $state -WorkerId $WorkerId
+    if (-not $rec) { throw "Worker '$WorkerId' is not in $StatePath, so there is no reviewer recorded for it." }
+
+    $rid = Get-ColdReviewerId -Worker $WorkerId
+    $say = {
+        param([string]$Status, [string]$Detail, $Cleanup = $null)
+        [pscustomobject]@{ id = $rid; status = $Status; detail = $Detail; cleanup = $Cleanup }
+    }
+    $rv = Get-CrewWorker -State $state -WorkerId $rid
+    if (-not $rv) { return & $say 'none' "no cold reviewer is recorded for $WorkerId" }
+    if ("$(Get-TeardownField $rv 'torn_down_at')") {
+        return & $say 'already-removed' "$rid was already cleaned up at $(Get-TeardownField $rv 'torn_down_at')"
+    }
+    if ($LeaveBecause) { return & $say 'left' "$rid left alone: $LeaveBecause" }
+
+    $helperBrief = "$(Get-TeardownField $rec 'brief')"
+    $reviewBrief = "$(Get-TeardownField $rv 'brief')"
+    if (-not $helperBrief -or -not $reviewBrief) {
+        return & $say 'left' "$rid left alone: a crew record names no brief, so nothing says where its result is"
+    }
+    $hb = Get-ColdReviewHandBack -WorkerDirectory (Split-Path -Parent $helperBrief) `
+                                 -ReviewDirectory (Split-Path -Parent $reviewBrief)
+    if ($hb.status -eq 'unreadable') {
+        return & $say 'left' ("$rid left alone: whether its findings were handed back could not be " +
+                              "read ($($hb.detail))")
+    }
+    if ($hb.status -ne 'handed-back') {
+        return & $say 'left' "$rid left alone: $($hb.detail), and a reviewer is never cleaned up before that"
+    }
+
+    $live = $null
+    try { $live = Get-HerdrLiveness } catch {
+        $live = [pscustomobject]@{ state = 'unknown'; workers = @(); evidence = $_.Exception.Message }
+    }
+    if ($live.state -eq 'unknown') {
+        return & $say 'left' "$rid left alone: its state could not be read - $($live.evidence)"
+    }
+    $copy = ConvertTo-TeardownPath "$(Get-TeardownField $rv 'worktree')"
+    if (-not $copy) { return & $say 'left' "$rid left alone: its crew record names no copy" }
+    $inCopy = @($live.workers | Where-Object { Test-TeardownPathWithin "$(Get-TeardownField $_ 'cwd')" $copy })
+    foreach ($a in $inCopy) {
+        # Read through Get-HerdrAgentState, which owns the correction for a prompt on screen, never
+        # from the list's own agent_status.
+        $status = ''
+        try { $status = "$(Get-HerdrAgentState -Name "$(Get-TeardownField $a 'name')")" } catch {
+            return & $say 'left' "$rid left alone: its state could not be read - $($_.Exception.Message)"
+        }
+        if (-not $status) {
+            return & $say 'left' ("$rid left alone: its state could not be read - herdr gave no " +
+                                  'state for its agent')
+        }
+        if ($status -notin @('idle', 'done')) {
+            return & $say 'left' "$rid left alone: it is still working - herdr reports it $status"
+        }
+    }
+
+    $t = Remove-OneWorkerCopy -WorkerId $rid -StatePath $StatePath
+    if ($t.outcome -eq 'removed') { return & $say 'removed' "$rid cleaned up: $(@($t.removed) -join ', ')" $t }
+    $why = @($t.kept | ForEach-Object { "$($_.what): $($_.why)" }) -join '; '
+    & $say 'kept' "$rid kept: $why" $t
+}
+
+# One recorded worker torn down and recorded, and nothing else - Remove-WorkerCopy's own work before
+# its reviewer, and the reviewer's own teardown.
+function Remove-OneWorkerCopy {
+    param([Parameter(Mandatory)][string]$WorkerId, [Parameter(Mandatory)][string]$StatePath)
 
     $state = Import-CrewState -Path $StatePath
     $rec = Get-CrewWorker -State $state -WorkerId $WorkerId
@@ -504,12 +891,28 @@ function Remove-WorkerCopy {
 #                     worker recorded landed, failed or reported - each with .path, .name,
 #                     .workerId, .reason
 #   .problems         every read that failed, in words
+#   .staleCopies      copies git still lists that a stale or archived record points at and no
+#                     unfinished, not-stale record does - each with .path, .name, .workerId and
+#                     .bytes. Crew.psm1's header owns what stale means. $null where the stale
+#                     records, the archive or the copies could not be read.
+#   .staleCopiesError why .staleCopies is $null, or ''
+#   .staleBytes       their total size, or $null where it was not measured or any one size could
+#                     not be read - never a partial sum standing in for the whole
+#
+# THE STALE COPIES ARE COUNTED AND NEVER CLEARED HERE. They are not in .copies, so Invoke-WorkerSweep
+# never sees them: removing one is a separate decision the King makes from a list. Their failed
+# reads stay out of .problems, so every existing count and line reads exactly as it did.
+#
+# -MeasureSize walks each stale copy to size it. It is off by default because the walk is slow -
+# tens of gigabytes took longer than the session-start hook is allowed - so the digest counts them
+# and the Hand passes it when the King wants the size; .bytes is $null on every copy without it.
 function Get-WorkerLeftovers {
     [CmdletBinding()]
     param(
         [string]$RegistryPath = (Get-TeardownDefaultPath 'data\projects.md'),
         [string]$StatePath    = (Get-TeardownDefaultPath 'state\crew.json'),
-        [string]$DataPath     = (Get-TeardownDefaultPath 'data')
+        [string]$DataPath     = (Get-TeardownDefaultPath 'data'),
+        [switch]$MeasureSize
     )
 
     $problems = [System.Collections.Generic.List[string]]::new()
@@ -527,6 +930,40 @@ function Get-WorkerLeftovers {
     $copies = [System.Collections.Generic.List[object]]::new()
     $roots  = [System.Collections.Generic.List[string]]::new()
     $copiesOk = ($null -ne $state) -and ($problems.Count -eq 0)
+
+    # The copy paths stale or archived records point at, and the ones an unfinished record that is
+    # not stale still points at - a copy shared with live work is never a stale copy.
+    $pathComparer = [System.StringComparer]::FromComparison((Get-PathComparison))
+    $staleCopies = [System.Collections.Generic.List[object]]::new()
+    $staleError  = ''
+    $stalePaths  = [System.Collections.Generic.Dictionary[string, string]]::new($pathComparer)
+    $activePaths = [System.Collections.Generic.HashSet[string]]::new($pathComparer)
+    if ($copiesOk) {
+        try {
+            $staleIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            # Liveness read here, through the same reader cleanup decides on, and handed over.
+            $stale = Get-CrewStale -StatePath $StatePath -DataPath $DataPath -Liveness (Get-HerdrLiveness)
+            foreach ($s in $stale) {
+                $null = $staleIds.Add($s.id)
+                if (-not $s.checkout -and $s.worktree) { $stalePaths[(ConvertTo-TeardownPath $s.worktree)] = $s.id }
+            }
+            $archive = Import-CrewArchive -ArchivePath (Get-CrewArchivePath -StatePath $StatePath)
+            foreach ($a in $archive.workers.Values) {
+                if ((Get-TeardownField $a 'checkout') -eq $true) { continue }
+                $wt = "$(Get-TeardownField $a 'worktree')"
+                if ($wt) { $k = ConvertTo-TeardownPath $wt; if (-not $stalePaths.ContainsKey($k)) { $stalePaths[$k] = "$(Get-TeardownField $a 'id')" } }
+            }
+            foreach ($wid in $state.workers.Keys) {
+                $w = $state.workers[$wid]
+                if ($staleIds.Contains($wid) -or (Test-CrewStageOver -Stage "$(Get-TeardownField $w 'stage')")) { continue }
+                $wt = "$(Get-TeardownField $w 'worktree')"
+                if ($wt) { $null = $activePaths.Add((ConvertTo-TeardownPath $wt)) }
+            }
+        } catch {
+            $staleError = "the stale records could not be read: $($_.Exception.Message)"
+        }
+    }
+
     if ($copiesOk) {
         foreach ($p in $projects) {
             $path = "$(Get-TeardownField $p 'path')"
@@ -547,8 +984,34 @@ function Get-WorkerLeftovers {
                 if ($wid -and (Test-CrewStageOver -Stage "$($state.workers[$wid].stage)") -and
                     (Get-TeardownField $state.workers[$wid] 'checkout') -ne $true) {
                     $copies.Add([pscustomobject]@{ path = $full; name = $d.Name; workerId = $wid; reason = "its worker is recorded $($state.workers[$wid].stage)" })
+                    continue
+                }
+                if (-not $staleError -and $stalePaths.ContainsKey($full) -and -not $activePaths.Contains($full)) {
+                    $bytes = $null
+                    if ($MeasureSize) {
+                        try {
+                            $bytes = [long](Get-ChildItem -LiteralPath $full -Recurse -File -Force -ErrorAction Stop |
+                                            Measure-Object -Property Length -Sum).Sum
+                        } catch { $bytes = $null }
+                    }
+                    $staleCopies.Add([pscustomobject]@{ path = $full; name = $d.Name; workerId = $stalePaths[$full]; bytes = $bytes })
                 }
             }
+        }
+    }
+
+    # Unreadable as a whole where anything under it was: a list with a copy missing would be read as
+    # every stale copy there is.
+    $staleList = $null; $staleBytes = $null
+    if (-not $copiesOk) {
+        if (-not $staleError) { $staleError = 'the copies could not be read - see .problems' }
+    } elseif (-not $staleError) {
+        $staleList = [object[]]$staleCopies.ToArray()
+        # No stale copies at all sums to 0: Measure-Object over nothing hands back no Sum to read.
+        if ($MeasureSize -and $staleList.Count -eq 0) {
+            $staleBytes = [long]0
+        } elseif ($MeasureSize -and @($staleList | Where-Object { $null -eq $_.bytes }).Count -eq 0) {
+            $staleBytes = [long](($staleList | Measure-Object -Property bytes -Sum).Sum)
         }
     }
 
@@ -597,6 +1060,9 @@ function Get-WorkerLeftovers {
         emptyWorkspaces = $emptyWorkspaces
         copies          = $copyList
         problems        = @($problems.ToArray())
+        staleCopies     = $staleList
+        staleCopiesError = $staleError
+        staleBytes      = $staleBytes
     }
 }
 
@@ -864,30 +1330,121 @@ function Format-PauseGateReached {
     $parts -join '; '
 }
 
-# The one PowerShell line that starts a paused worker again in its kept copy: herdr's server, a fresh
-# pane at the copy, the worker started in it, a prompt pointing it at its brief and its pause record,
-# and the crew record moved back to `dispatched` the way rally re-records a relaunch. A worker that
-# did not start, sits on a prompt, or bounced the prompt throws before the record moves, as dispatch
-# does.
+# The one PowerShell line that starts a paused worker again in its kept copy, with a prompt pointing
+# it at its brief and its pause record. Start-WorkerRelaunch below does the work and owns the rule.
 function Format-PauseResumeCommand {
-    param([string]$WorkerId, [string]$Copy, [string]$Branch, [string]$Base, [string]$Brief,
-          [string]$RecordPath, [string]$StatePath)
+    param([string]$WorkerId, [string]$Brief, [string]$RecordPath, [string]$StatePath)
 
     $q = { param($s) "'" + ("$s" -replace "'", "''") + "'" }
     $prompt = ("You were paused and are now started again in the same copy, on the same branch. " +
                "Read your brief at $Brief and anything dispatch wrote beside it, then the pause " +
                "record at $RecordPath, which says where the work stood. Carry on from there. The " +
                'earlier review gate run was ended, so start a fresh one when you reach the gate.')
-    $id = & $q $WorkerId
-    $state = & $q $StatePath
-    ("Import-Module $(& $q (Join-Path $PSScriptRoot 'Herdr.psm1')), $(& $q (Join-Path $PSScriptRoot 'Crew.psm1')); " +
-     "Start-HerdrServer; `$p = New-HerdrPane -Cwd $(& $q $Copy); " +
-     "if (-not (Start-HerdrAgent -Name $id -PaneId `$p)) { throw `"herdr started no worker in pane `$p`" }; " +
-     "if ((Get-HerdrAgentState -Name $id) -eq 'blocked') { throw `"the worker is blocked on a prompt in pane `$p - read it before answering`" }; " +
-     "`$r = Send-HerdrPrompt -Name $id -Text $(& $q $prompt); " +
-     "if (`$r -and `$r.PSObject.Properties.Name -contains 'blocked') { throw `"the worker did not take its prompt - it is blocked in pane `$p`" }; " +
-     "`$s = Import-CrewState -Path $state; Set-CrewRelaunch -State `$s -WorkerId $id " +
-     "-Worktree $(& $q $Copy) -Branch $(& $q $Branch) -Base $(& $q $Base); Save-CrewState -State `$s -Path $state")
+    ("Import-Module $(& $q (Join-Path $PSScriptRoot 'Teardown.psm1')); " +
+     "Start-WorkerRelaunch -WorkerId $(& $q $WorkerId) -StatePath $(& $q $StatePath) -Prompt $(& $q $prompt)")
+}
+
+# Starts a recorded worker again in its own kept copy - after a pause, or as `rally`'s relaunch - and
+# picks its old conversation back up where it can, so it does not pay to read everything again.
+#
+# THE ORDER, and each step throws naming the pane where it fails, with the record unchanged:
+#
+#   1. The record and its copy on disk. A checkout worker is refused - `fief` relaunches that one -
+#      and so is a worker whose cleanup ran or whose copy is gone, which needs a fresh dispatch.
+#   2. Get-WorkerResumeSession in Crew.psm1 says whether there is a conversation to resume and
+#      which; that module's section on the worker's conversation owns how it is chosen.
+#   3. herdr's server, a fresh pane at the copy, and the worker started in it. A worker sitting on
+#      a prompt is not given anything.
+#   4. Only where there is one to resume: `/resume <session id>` as its first prompt, waited on
+#      until the worker settles. It cannot be passed as `--resume`, because Start-HerdrAgent passes
+#      no arguments. Tried by hand: it resumes with no picker, and the worker remembered what it had
+#      been told; an id with no transcript printed `not found` and opened nothing either. A worker
+#      that sits on a prompt afterwards is not answered - read it first.
+#   5. The prompt, exactly as a fresh start sends it. A resumed worker reads it as its next turn; a
+#      resume that did not take leaves a fresh conversation, and the prompt is written to stand on
+#      its own there - so the one prompt serves both.
+#   6. The crew record, read again: moved back to `dispatched` with Set-CrewRelaunch, and the
+#      session id that was resumed recorded with Set-CrewSessionId.
+#
+#   .id         the worker
+#   .paneId     the pane it now runs in
+#   .start      resumed - `/resume` was sent for a transcript that exists; fresh - it was not
+#   .sessionId  the id resumed, or ''
+#   .detail     Get-WorkerResumeSession's reason, which is what says why it is one or the other
+#
+# Arm its watch afterwards, as for any dispatch.
+function Start-WorkerRelaunch {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$WorkerId,
+        # The worker's first prompt, as a fresh start would get it.
+        [Parameter(Mandatory)][string]$Prompt,
+        # The crew record. Every real caller takes the installation's own; tests point it elsewhere.
+        [string]$StatePath = (Get-TeardownDefaultPath 'state\crew.json'),
+        # Claude Code's transcript folder, passed through to Get-WorkerResumeSession; '' is its own.
+        [string]$ProjectsRoot = '',
+        # How long the worker gets to settle after `/resume` before this stops, naming the pane.
+        [int]$ResumeTimeoutMs = 120000
+    )
+
+    $state = Import-CrewState -Path $StatePath
+    $rec = Get-CrewWorker -State $state -WorkerId $WorkerId
+    if (-not $rec) { throw "Worker '$WorkerId' is not in $StatePath, so there is nothing recorded to relaunch." }
+    if ((Get-TeardownField $rec 'checkout') -eq $true) {
+        throw ("Worker '$WorkerId' runs in the project's own checkout, so it is not relaunched here - " +
+               '`fief` relaunches that worker. Nothing was started.')
+    }
+    if (Get-TeardownField $rec 'torn_down_at') {
+        throw "Worker '$WorkerId' was already cleaned up, so it has no copy to start in. Dispatch it afresh. Nothing was started."
+    }
+    $copy = "$($rec.worktree)"
+    if (-not $copy -or -not (Test-Path -LiteralPath $copy -PathType Container)) {
+        throw "Worker '$WorkerId' has no copy on disk at '$copy'. Dispatch it afresh. Nothing was started."
+    }
+    $branch = "$($rec.branch)"
+
+    $plan = Get-WorkerResumeSession -State $state -WorkerId $WorkerId -ProjectsRoot $ProjectsRoot
+
+    Start-HerdrServer
+    $p = New-HerdrPane -Cwd $copy
+    if (-not (Start-HerdrAgent -Name $WorkerId -PaneId $p)) {
+        throw "herdr started no worker in pane $p. The record is unchanged."
+    }
+    if ((Get-HerdrAgentState -Name $WorkerId) -eq 'blocked') {
+        throw "the worker is blocked on a prompt in pane $p - read it before answering. The record is unchanged."
+    }
+
+    if ($plan.resume) {
+        try {
+            $r = Send-HerdrPrompt -Name $WorkerId -Text "/resume $($plan.sessionId)" -Wait -TimeoutMs $ResumeTimeoutMs
+        } catch {
+            throw ("the worker in pane $p did not settle after /resume $($plan.sessionId) - " +
+                   "$($_.Exception.Message). Read it before sending anything. The record is unchanged.")
+        }
+        if (($r -and $r.PSObject.Properties.Name -contains 'blocked') -or
+            (Get-HerdrAgentState -Name $WorkerId) -eq 'blocked') {
+            throw ("the worker is blocked on a prompt in pane $p after /resume $($plan.sessionId) - read it " +
+                   'before answering; nothing was answered. The record is unchanged.')
+        }
+    }
+
+    $r = Send-HerdrPrompt -Name $WorkerId -Text $Prompt
+    if ($r -and $r.PSObject.Properties.Name -contains 'blocked') {
+        throw "the worker did not take its prompt - it is blocked in pane $p. The record is unchanged."
+    }
+
+    $state = Import-CrewState -Path $StatePath
+    Set-CrewRelaunch -State $state -WorkerId $WorkerId -Worktree $copy -Branch $branch -PaneId $p
+    if ($plan.resume) { Set-CrewSessionId -State $state -WorkerId $WorkerId -SessionId $plan.sessionId }
+    Save-CrewState -State $state -Path $StatePath
+
+    [pscustomobject]@{
+        id        = $WorkerId
+        paneId    = $p
+        start     = if ($plan.resume) { 'resumed' } else { 'fresh' }
+        sessionId = $plan.sessionId
+        detail    = $plan.detail
+    }
 }
 
 # Pauses one recorded worker: ends its review gate run, brings the gate's commits back to its
@@ -906,9 +1463,12 @@ function Format-PauseResumeCommand {
 #            No run of its own to end - no binding, never gated, or a bound run that reads as no
 #            run - is recorded, and the pause carries on.
 #   custody  Whenever a run is bound to the branch, whatever it read as: `axi sync --check`, asked
-#            again only after an abort. custody_returned with relation equal is already safe. Only
-#            blocked_pipeline_owned_recoverable is recovered; any other answer stops here, because
-#            moving a branch nobody understood is how commits are lost. No bound run skips it.
+#            again only after an abort. custody_returned with relation equal is already safe, and so
+#            is user_owned with relation equal - the branch already holds the gate's head, so there is
+#            nothing to recover and the record says so. Only blocked_pipeline_owned_recoverable is
+#            recovered; any other answer - user_owned with any relation but equal among them - stops
+#            here, because moving a branch nobody understood is how commits are lost. No bound run
+#            skips it.
 #   rescue   Before recovering, the gate's own head is saved to a refs/gate/ ref with
 #            Save-WatchGateRescue, so the commits are reachable from the repository even if the
 #            recover is refused.
@@ -922,9 +1482,10 @@ function Format-PauseResumeCommand {
 #            a menu, a permission prompt, folder trust, or nothing - stops the pause with the screen
 #            quoted, nothing closed and nothing sent.
 #   pane     Steps 4 and 5 of cleanup, shared with it: every pane in the copy and the recorded one.
-#   record   data\<id>\pause.md - branch, head, what the gate had reached, uncommitted files and the
-#            one command to resume - written and indexed in one call, and the crew stage set to
-#            `paused`.
+#   record   data\<id>\pause.md - branch, head, what the gate had reached, the conversation the
+#            resume picks back up, uncommitted files and the one command to resume - written and
+#            indexed in one call, the crew stage set to `paused`, and the session id recorded where
+#            one was read.
 #
 # THE COPY AND THE BRANCH ARE NEVER REMOVED, by anything here. Removing them stays Remove-WorkerCopy's
 # alone, with its own refusals.
@@ -948,7 +1509,9 @@ function Suspend-Worker {
         # The crew record and the data root. Every real caller takes the installation's own; tests
         # point them elsewhere.
         [string]$StatePath = (Get-TeardownDefaultPath 'state\crew.json'),
-        [string]$DataPath  = (Get-TeardownDefaultPath 'data')
+        [string]$DataPath  = (Get-TeardownDefaultPath 'data'),
+        # Claude Code's transcript folder, where the worker's session id is read; '' is its own.
+        [string]$ProjectsRoot = ''
     )
 
     $state = Import-CrewState -Path $StatePath
@@ -1038,6 +1601,9 @@ function Suspend-Worker {
         if (Test-PauseCustodyReturned $c) {
             $custodyNote = 'already back with the copy - custody_returned, equal'
             & $done 'custody' "the branch is $custodyNote"
+        } elseif ($c.safety -eq 'user_owned' -and $c.relation -eq 'equal') {
+            $custodyNote = 'nothing to recover - the branch reads user_owned, equal'
+            & $done 'custody' "the branch already holds the gate's head - $custodyNote"
         } elseif ($c.safety -eq 'blocked_pipeline_owned_recoverable') {
             & $done 'custody' "the gate still holds commits of this branch ($(Format-PauseCustody $c))"
 
@@ -1159,8 +1725,12 @@ function Suspend-Worker {
 
     $uncommitted = if ($status.text) { @('```', $status.text, '```') } else { @('None.') }
     $onBranch = if ($onto.text) { $onto.text } else { 'none - its HEAD is detached' }
-    $resume = Format-PauseResumeCommand -WorkerId $WorkerId -Copy $copy -Branch $branch `
-                  -Base "$(Get-TeardownField $rec 'base')" -Brief "$($rec.brief)" -RecordPath $recordPath -StatePath $StatePath
+    $resume = Format-PauseResumeCommand -WorkerId $WorkerId -Brief "$($rec.brief)" -RecordPath $recordPath -StatePath $StatePath
+    # Its conversation, read now that it has stopped writing to it, so the resume can pick it up.
+    $session = Read-WorkerSessionId -Copy $copy -ProjectsRoot $ProjectsRoot
+    $sessionLine = if ($session.status -eq 'found') {
+                       "$($session.sessionId) - the resume picks this conversation back up while its transcript is there"
+                   } else { "none to resume, so the resume starts fresh ($($session.status): $($session.detail))" }
     $lines = @(
         (Get-PauseRecordHeading -WorkerId $WorkerId),
         '',
@@ -1174,6 +1744,7 @@ function Suspend-Worker {
         "- Review gate: $reached",
         "- Gate commits: $custodyNote",
         "- Worker: $(($steps | Where-Object { $_.step -eq 'stop' } | ForEach-Object { $_.detail }) -join '; ')",
+        "- Conversation: $sessionLine",
         '',
         '## Uncommitted files',
         ''
@@ -1194,6 +1765,7 @@ function Suspend-Worker {
         return & $stopAt 'record' "the worker is stopped and its copy kept, but the pause record could not be written - $($_.Exception.Message)"
     }
     Set-CrewStage -State $state -WorkerId $WorkerId -Stage 'paused'
+    if ($session.status -eq 'found') { Set-CrewSessionId -State $state -WorkerId $WorkerId -SessionId $session.sessionId }
     Save-CrewState -State $state -Path $StatePath
     & $done 'record' "wrote $recordPath and set the stage to paused"
 
@@ -1203,5 +1775,6 @@ function Suspend-Worker {
     [pscustomobject]$out
 }
 
-Export-ModuleMember -Function Remove-WorkerCopy, Get-WorkerLeftovers, Format-WorkerLeftovers,
-                              Invoke-WorkerSweep, Suspend-Worker
+Export-ModuleMember -Function Remove-WorkerCopy, Remove-ColdReviewer, Get-WorkerLeftovers,
+                              Format-WorkerLeftovers, Invoke-WorkerSweep, Suspend-Worker,
+                              Start-WorkerRelaunch

@@ -58,8 +58,11 @@ for an ambiguous item and never invents work - regency's last limit is the same 
 Work the pool in the queue's own order, through `muster` exactly as with the King present on a
 `+yolo` project: Step 2 writes the brief [rule:muster/brief-contents], Step 4 dispatches and arms
 the wait [rule:muster/arm-watch]. Before each dispatch
-take `Test-WatchDispatchSlot` and a usage reading - `## The usage window` - and dispatch only where
-both allow it. The dispatcher's own refusal near the limit still applies on top.
+take `Test-WatchDispatchSlot -Options $opts` and a usage reading - `## The usage window` - and
+dispatch only where both allow it. It counts the live workers from herdr itself, and **a liveness
+read that comes back unknown refuses the slot** with a warning naming why: record that once and
+dispatch nothing until a read succeeds. The dispatcher's own refusal near the limit still applies
+on top.
 
 ## Landing and merging
 
@@ -81,8 +84,13 @@ included, and so do these, which are floors rather than options:
 $v = Get-WatchMergeVerdict -Project $proj -Options $opts -PullRequest "<full https:// URL>" `
        -BriefPath "<brief>" -ReportPath "<report>" -Mode "<resolved mode>" `
        -GateOutcome "<complete|incomplete|not-run>" -CiStatus "<has-ci|no-ci|unknown>" [-HoldOpen]
-if ($v.allowed) { Invoke-WatchMerge -Verdict $v -Strategy "<the repository's strategy>" }
+if ($v.allowed) { $m = Invoke-WatchMerge -Verdict $v -Strategy "<the repository's strategy>" }
 ```
+
+**A merge call is not a merge.** Close it out only through `Complete-MergeCloseOut -Merge $m`, and
+write a `landed` journal record only where it comes back `landed`; for any other outcome write a
+`failed` journal record with its detail, and leave the rest as Step 8a says
+[rule:muster/merge-read-back].
 
 The verdict checks every floor code can hold and refuses on each by name: the project's own
 `+watch-merge`, `+merge` alone granting nothing, the run's own switch, local-only, review-only, the
@@ -158,7 +166,8 @@ it again before its reset, so the step pauses on the hold even where `-Threshold
      nothing else - restart it in its existing worktree with `New-HerdrPane` and
      `Start-HerdrAgent`, and send `New-WatchRestartPrompt`, which refuses to be built without
      where the commits are, resume or fresh from `Get-WatchResumeChoice`, every standing direction
-     in full, and what is settled. Re-arm its wait.
+     in full, and what is settled. Send it with `Watch.ps1 steer`, which re-arms its wait in the
+     same call [rule:muster/steer-and-watch].
 
 ## How it ends
 
@@ -177,6 +186,8 @@ it again before its reset, so the step pauses on the hold even where `-Threshold
 - **The pool** is enforced by `tasks-axi ready` and `Select-WatchPool`.
 - **The merge floors code can hold** are enforced by `Get-WatchMergeVerdict` and
   `Invoke-WatchMerge`, which refuses any verdict that did not allow it and binds to the head.
+- **Nothing lands on a merge the forge has not confirmed**, enforced by `Complete-MergeCloseOut`'s
+  read-back.
 - **Material expansion and destructive or security-sensitive work** are judged by the Hand against
   the brief, at a turn boundary. Nothing mechanical can read either from a diff.
 - **The pause order, the single pinned timer and the restart prompt's contents** are enforced by

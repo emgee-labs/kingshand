@@ -9,6 +9,7 @@ Set-StrictMode -Version Latest
 BeforeAll {
     Import-Module "$PSScriptRoot\..\bin\Teardown.psm1" -Force
     Import-Module "$PSScriptRoot\..\bin\Crew.psm1" -Force
+    Import-Module "$PSScriptRoot\..\bin\ClaudeWorkspace.psm1" -Force
 
     function Invoke-Git {
         param([string]$Dir, [Parameter(ValueFromRemainingArguments)][string[]]$Rest)
@@ -69,6 +70,56 @@ BeforeAll {
             Save-CrewState -State $s -Path $F.state
         }
         (Resolve-Path $copy).Path
+    }
+
+    # A copy cut from a commit rather than a branch, recorded with that commit as its base - the way
+    # a cold reviewer is dispatched onto the commit under review. It adds nothing of its own unless
+    # -Commit says so.
+    function New-CommitBaseCopy {
+        param($F, [string]$Name, [Parameter(Mandatory)][string]$From, [switch]$Commit)
+        $copy = Join-Path $F.repo ".claude\worktrees\$Name"
+        Invoke-Git $F.repo worktree add -q -b "worktree-$Name" $copy $From | Out-Null
+        if ($Commit) {
+            Set-Content -LiteralPath (Join-Path $copy 'review.txt') -Value $Name
+            Invoke-Git $copy add -A | Out-Null
+            Invoke-Git $copy commit -q -m "review $Name" | Out-Null
+        }
+        $brief = Join-Path $F.data "$Name\brief.md"
+        $null = New-Item -ItemType Directory -Force -Path (Split-Path $brief)
+        Set-Content -LiteralPath $brief -Value 'brief'
+        $s = Import-CrewState -Path $F.state
+        Add-CrewWorker -State $s -WorkerId $Name -Ticket $Name -Kind 'adhoc' -Repo 'acme-api' `
+                       -Worktree $copy -Branch "worktree-$Name" -Brief $brief -Base $From
+        Set-CrewStage -State $s -WorkerId $Name -Stage 'reported'
+        Save-CrewState -State $s -Path $F.state
+        (Resolve-Path $copy).Path
+    }
+
+    # The project tracks .claude/settings.local.json, so the file dispatch writes into every copy
+    # reads as a change to a tracked file.
+    function Add-TrackedSettings {
+        param($F)
+        $dir = Join-Path $F.repo '.claude'
+        $null = New-Item -ItemType Directory -Force -Path $dir
+        Set-Content -LiteralPath (Join-Path $dir 'settings.local.json') -Value '{ "permissions": { "allow": ["Read"] } }'
+        Invoke-Git $F.repo add -f '.claude/settings.local.json' | Out-Null
+        Invoke-Git $F.repo commit -q -m 'track settings' | Out-Null
+        Invoke-Git $F.repo push -q origin main | Out-Null
+    }
+
+    # The project neither tracks nor ignores .claude/settings.local.json: this repository's own
+    # excludes file is pointed at nothing, so no global ignore on the machine running the suite
+    # hides the file dispatch writes.
+    function Clear-Ignores {
+        param($F)
+        Invoke-Git $F.repo config core.excludesFile (Join-Path $F.root 'no-excludes') | Out-Null
+    }
+
+    # The settings file dispatch writes into a copy, through dispatch's own writer.
+    function Set-DispatchSettings {
+        param([string]$Copy)
+        $null = Set-WorkerWorkspaceSettings -WorktreePath $Copy -AdditionalDirectories @('D:\briefs\x')
+        Join-Path $Copy '.claude\settings.local.json'
     }
 
     # The fake herdr: one picture, read by the inventories and changed by the closes and stops.
@@ -455,6 +506,369 @@ Describe 'Remove-WorkerCopy' {
         Invoke-Git $script:F.repo branch --list 'worktree-w-landed-unpushed' | Should -Not -BeNullOrEmpty
     }
 
+    # The review gate rebases a helper's commits before it pushes them, so once the pull request
+    # merges, the copy's own commits carry hashes no remote has, though their content is in the
+    # base. Cleanup judges those by content.
+    Context 'a copy whose commits were rewritten before they landed' {
+        BeforeAll {
+            # A second commit in the copy, so its own work is two commits touching two files.
+            function Add-CopyCommit {
+                param([string]$Copy, [string]$File)
+                Set-Content -LiteralPath (Join-Path $Copy $File) -Value $File
+                Invoke-Git $Copy add -A | Out-Null
+                Invoke-Git $Copy commit -q -m "add $File" | Out-Null
+            }
+
+            # What the gate and the forge do, in a clone of their own so the project's copy of the
+            # base stays stale until cleanup fetches it: the base moves on, the copy's commits are
+            # re-applied on top with new hashes, and they land by merge commit or by squash. -Count
+            # lands only the first that many of the copy's commits; 0 lands none and only moves the
+            # base on.
+            function Publish-Rewritten {
+                param($F, [string]$Branch, [string]$How = 'merge', [int]$Count = -1)
+                $clone = Join-Path $F.root ('gate-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+                $null = & git clone -q -b main (Join-Path $F.root 'remote.git') $clone 2>&1
+                Invoke-Git $clone config user.email 'g@example.com' | Out-Null
+                Invoke-Git $clone config user.name 'gate' | Out-Null
+                Set-Content -LiteralPath (Join-Path $clone 'other.txt') -Value 'someone else'
+                Invoke-Git $clone add -A | Out-Null
+                Invoke-Git $clone commit -q -m 'the base moves on' | Out-Null
+                Invoke-Git $clone fetch -q $F.repo $Branch | Out-Null
+                $own = @(Invoke-Git $clone rev-list --reverse 'origin/main..FETCH_HEAD')
+                if ($Count -ge 0) { $own = @($own | Select-Object -First $Count) }
+                if ($own.Count -gt 0) {
+                    Invoke-Git $clone checkout -q -b gate | Out-Null
+                    foreach ($c in $own) { Invoke-Git $clone cherry-pick $c | Out-Null }
+                    Invoke-Git $clone checkout -q main | Out-Null
+                    if ($How -eq 'squash') {
+                        Invoke-Git $clone merge -q --squash gate | Out-Null
+                        Invoke-Git $clone commit -q -m 'the pull request, squashed' | Out-Null
+                    } else {
+                        Invoke-Git $clone merge -q --no-ff -m 'Merge the pull request' gate | Out-Null
+                    }
+                }
+                Invoke-Git $clone push -q origin main | Out-Null
+            }
+        }
+
+        It 'removes a copy whose two commits were rewritten and merged by a merge commit, branch and all' {
+            $copy = New-WorkerCopy $script:F 'w-rewritten' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            Publish-Rewritten $script:F 'worktree-w-rewritten'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-rewritten' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            $r.removed | Should -Contain 'branch worktree-w-rewritten'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+            Invoke-Git $script:F.repo branch --list 'worktree-w-rewritten' | Should -BeNullOrEmpty
+        }
+
+        It 'removes a copy whose two commits landed squashed into one' {
+            $copy = New-WorkerCopy $script:F 'w-squashed' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            Publish-Rewritten $script:F 'worktree-w-squashed' -How 'squash'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-squashed' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'removes a local-only copy whose rewritten commits were merged into its local base' {
+            Invoke-Git $script:F.repo remote remove origin | Out-Null
+            $copy = New-WorkerCopy $script:F 'w-local-rewritten' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            $repo = $script:F.repo
+            Set-Content -LiteralPath (Join-Path $repo 'other.txt') -Value 'someone else'
+            Invoke-Git $repo add -A | Out-Null
+            Invoke-Git $repo commit -q -m 'the base moves on' | Out-Null
+            Invoke-Git $repo checkout -q -b gate | Out-Null
+            foreach ($c in @(Invoke-Git $repo rev-list --reverse 'gate..worktree-w-local-rewritten')) {
+                Invoke-Git $repo cherry-pick $c | Out-Null
+            }
+            Invoke-Git $repo checkout -q main | Out-Null
+            Invoke-Git $repo merge -q --no-ff -m 'Merge the work' gate | Out-Null
+            # Spelled out: a bare -D would bind to Invoke-Git's own -Dir.
+            Invoke-Git $repo branch --delete --force gate | Out-Null
+
+            (Remove-WorkerCopy -WorkerId 'w-local-rewritten' -StatePath $script:F.state).outcome | Should -Be 'removed'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'keeps a copy with one commit landed and one not, and its branch' {
+            $copy = New-WorkerCopy $script:F 'w-partly' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            Publish-Rewritten $script:F 'worktree-w-partly' -Count 1
+
+            $r = Remove-WorkerCopy -WorkerId 'w-partly' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -Be '1 commits on it are on no remote branch nor merged into its base'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+            Invoke-Git $script:F.repo branch --list 'worktree-w-partly' | Should -Not -BeNullOrEmpty
+        }
+
+        It 'keeps a copy none of whose commits landed while the base moved on' {
+            $copy = New-WorkerCopy $script:F 'w-never' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            Publish-Rewritten $script:F 'worktree-w-never' -Count 0
+
+            $r = Remove-WorkerCopy -WorkerId 'w-never' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -Be '2 commits on it are on no remote branch nor merged into its base'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+        }
+
+        It 'keeps a copy whose landed work is followed by a commit that touches no path' {
+            $copy = New-WorkerCopy $script:F 'w-empty' -Stage 'landed'
+            Publish-Rewritten $script:F 'worktree-w-empty'
+            Invoke-Git $copy commit -q --allow-empty -m 'nothing' | Out-Null
+
+            $r = Remove-WorkerCopy -WorkerId 'w-empty' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -Be '1 commits on it are on no remote branch nor merged into its base'
+        }
+
+        It 'removes a landed worker''s folder git dropped when its rewritten branch landed by content' {
+            $copy = New-WorkerCopy $script:F 'w-dropped-rewritten' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            Publish-Rewritten $script:F 'worktree-w-dropped-rewritten'
+            Invoke-Git $script:F.repo worktree remove $copy | Out-Null
+            $null = New-Item -ItemType Directory -Force -Path $copy
+            Set-Content -LiteralPath (Join-Path $copy 'app.ts') -Value 'x'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-dropped-rewritten' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            $r.removed | Should -Contain 'branch worktree-w-dropped-rewritten'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'keeps a copy whose base cannot be fetched, naming why, even where its work did land' {
+            $copy = New-WorkerCopy $script:F 'w-unreadable' -Stage 'landed'
+            Add-CopyCommit $copy 'second.txt'
+            Publish-Rewritten $script:F 'worktree-w-unreadable'
+            Invoke-Git $script:F.repo remote set-url origin (Join-Path $script:F.root 'gone.git') | Out-Null
+
+            $r = Remove-WorkerCopy -WorkerId 'w-unreadable' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike 'its base origin/main could not be fetched (*) - whether its commits already landed is unread, so it is kept'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+            Invoke-Git $script:F.repo branch --list 'worktree-w-unreadable' | Should -Not -BeNullOrEmpty
+        }
+    }
+
+    # A cold reviewer is cut from the commit under review, which is usually the helper's own and on
+    # no remote yet. That commit is the reviewer's base, never its own work.
+    Context 'a copy whose base is a commit id' {
+        It 'removes a reviewer copy cut from a commit on no remote, branch and all, and leaves the helper alone' {
+            $helper = New-WorkerCopy $script:F 'w-helper'
+            $sha = "$(Invoke-Git $helper rev-parse HEAD)".Trim()
+            $copy = New-CommitBaseCopy $script:F 'w-helper-review' -From $sha
+
+            $r = Remove-WorkerCopy -WorkerId 'w-helper-review' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            $r.removed | Should -Contain 'branch worktree-w-helper-review'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+            Test-Path -LiteralPath $helper | Should -BeTrue
+            "$(Invoke-Git $script:F.repo rev-parse 'worktree-w-helper')".Trim() | Should -Be $sha
+        }
+
+        It 'removes a copy cut from a commit id in a repository with no remote at all' {
+            Invoke-Git $script:F.repo remote remove origin | Out-Null
+            $helper = New-WorkerCopy $script:F 'w-noremote'
+            $sha = "$(Invoke-Git $helper rev-parse HEAD)".Trim()
+            $copy = New-CommitBaseCopy $script:F 'w-noremote-review' -From $sha
+
+            $r = Remove-WorkerCopy -WorkerId 'w-noremote-review' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'removes a copy whose base is an abbreviated commit id' {
+            $helper = New-WorkerCopy $script:F 'w-short'
+            $sha = "$(Invoke-Git $helper rev-parse --short HEAD)".Trim()
+            $copy = New-CommitBaseCopy $script:F 'w-short-review' -From $sha
+
+            (Remove-WorkerCopy -WorkerId 'w-short-review' -StatePath $script:F.state).outcome | Should -Be 'removed'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'removes a copy whose base is a local branch in a repository with no remote' {
+            Invoke-Git $script:F.repo remote remove origin | Out-Null
+            $copy = New-CommitBaseCopy $script:F 'w-branch-base' -From 'main'
+
+            (Remove-WorkerCopy -WorkerId 'w-branch-base' -StatePath $script:F.state).outcome | Should -Be 'removed'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'keeps a copy cut from a commit id that adds a commit of its own on no remote, and its branch' {
+            $helper = New-WorkerCopy $script:F 'w-own'
+            $sha = "$(Invoke-Git $helper rev-parse HEAD)".Trim()
+            $copy = New-CommitBaseCopy $script:F 'w-own-review' -From $sha -Commit
+
+            $r = Remove-WorkerCopy -WorkerId 'w-own-review' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -Be '1 commits on it are on no remote branch nor merged into its base'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+            Invoke-Git $script:F.repo branch --list 'worktree-w-own-review' | Should -Not -BeNullOrEmpty
+        }
+
+        It 'never reads a symbolic name like HEAD as a base that vouches for the copy''s own commits' {
+            $copy = New-WorkerCopy $script:F 'w-headbase' -NoRecord
+            $s = Import-CrewState -Path $script:F.state
+            Add-CrewWorker -State $s -WorkerId 'w-headbase' -Ticket 'w-headbase' -Kind 'adhoc' -Repo 'acme-api' `
+                           -Worktree $copy -Branch 'worktree-w-headbase' -Brief 'b' -Base 'HEAD'
+            Save-CrewState -State $s -Path $script:F.state
+
+            $r = Remove-WorkerCopy -WorkerId 'w-headbase' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '1 commits on it*'
+        }
+
+        It 'keeps a copy whose base names no commit, counting only what is on a remote' {
+            $copy = New-WorkerCopy $script:F 'w-badbase' -NoRecord
+            $s = Import-CrewState -Path $script:F.state
+            Add-CrewWorker -State $s -WorkerId 'w-badbase' -Ticket 'w-badbase' -Kind 'adhoc' -Repo 'acme-api' `
+                           -Worktree $copy -Branch 'worktree-w-badbase' -Brief 'b' -Base 'deadbeefdeadbeef'
+            Save-CrewState -State $s -Path $script:F.state
+
+            $r = Remove-WorkerCopy -WorkerId 'w-badbase' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '1 commits on it*'
+        }
+    }
+
+    # Dispatch writes .claude/settings.local.json into every copy. In a project that tracks that
+    # file, dispatch's own write is a change to a tracked file.
+    Context 'the settings file dispatch writes' {
+        It 'restores a tracked settings file dispatch wrote, and removes the copy' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-tracked' -Push
+            $null = Set-DispatchSettings $copy
+
+            $r = Remove-WorkerCopy -WorkerId 'w-tracked' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            $r.removed | Should -Contain 'settings .claude/settings.local.json restored to what the project tracks'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'removes an untracked settings file dispatch wrote where the project does not ignore it' {
+            Clear-Ignores $script:F
+            $copy = New-WorkerCopy $script:F 'w-untracked' -Push
+            $null = Set-DispatchSettings $copy
+
+            $r = Remove-WorkerCopy -WorkerId 'w-untracked' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'removed'
+            $r.removed | Should -Contain 'settings .claude/settings.local.json deleted, as the project does not track it'
+            Test-Path -LiteralPath $copy | Should -BeFalse
+        }
+
+        It 'keeps a copy whose worker changed the settings file dispatch wrote, and leaves the file as it is' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-changed' -Push
+            $file = Set-DispatchSettings $copy
+            Add-Content -LiteralPath $file -Value ' '
+            $before = Get-FileHash -LiteralPath $file
+
+            $r = Remove-WorkerCopy -WorkerId 'w-changed' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '*settings.local.json was changed after dispatch wrote it*'
+            (Get-FileHash -LiteralPath $file).Hash | Should -Be $before.Hash
+        }
+
+        It 'keeps a copy whose untracked settings file the worker changed' {
+            Clear-Ignores $script:F
+            $copy = New-WorkerCopy $script:F 'w-changed-untracked' -Push
+            $file = Set-DispatchSettings $copy
+            Set-Content -LiteralPath $file -Value '{}'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-changed-untracked' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '*settings.local.json was changed after dispatch wrote it*'
+            Test-Path -LiteralPath $file | Should -BeTrue
+        }
+
+        It 'keeps a copy whose tracked settings file has no record of what dispatch wrote' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-norecord' -Push
+            Set-Content -LiteralPath (Join-Path $copy '.claude\settings.local.json') -Value '{}'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-norecord' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '*no record says what dispatch wrote*'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+        }
+
+        It 'keeps a copy whose record of what dispatch wrote cannot be read, and says why' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-badrecord' -Push
+            $null = Set-DispatchSettings $copy
+            $record = Get-WorkerSettingsRecordPath -WorktreePath $copy
+            Set-Content -LiteralPath $record.path -Value 'not json'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-badrecord' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '*record of what dispatch wrote*could not be read*'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+        }
+
+        It 'keeps a copy whose worker staged a change to the settings file' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-staged' -Push
+            $null = Set-DispatchSettings $copy
+            Invoke-Git $copy add -f '.claude/settings.local.json' | Out-Null
+
+            $r = Remove-WorkerCopy -WorkerId 'w-staged' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -BeLike '*settings.local.json*staged*'
+        }
+
+        It 'still keeps a copy with another uncommitted change beside dispatch''s settings file' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-both' -Push
+            $file = Set-DispatchSettings $copy
+            $written = Get-FileHash -LiteralPath $file
+            Set-Content -LiteralPath (Join-Path $copy 'unsaved.txt') -Value 'x'
+
+            $r = Remove-WorkerCopy -WorkerId 'w-both' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            $r.kept[0].why | Should -Be 'it has uncommitted changes (1 paths)'
+            (Get-FileHash -LiteralPath $file).Hash | Should -Be $written.Hash -Because 'nothing is touched on a refusal'
+        }
+
+        It 'leaves dispatch''s settings file in place while a worker that will not stop runs under it' {
+            Add-TrackedSettings $script:F
+            $copy = New-WorkerCopy $script:F 'w-live' -Push
+            $file = Set-DispatchSettings $copy
+            $written = Get-FileHash -LiteralPath $file
+            Add-FakePane -PaneId 'p12' -Cwd $copy -Workspace 'w12' -Agent 'w-live'
+            $script:Herdr.stopRefuses = $true
+
+            $r = Remove-WorkerCopy -WorkerId 'w-live' -StatePath $script:F.state
+
+            $r.outcome | Should -Be 'kept'
+            (Get-FileHash -LiteralPath $file).Hash | Should -Be $written.Hash
+        }
+    }
+
     # The one destination this module deletes is a folder directly under a project's
     # .claude\worktrees. A record pointing anywhere else - a hand-edited one, an old shape - is
     # refused by its path before anything is read or removed.
@@ -491,6 +905,352 @@ Describe 'Remove-WorkerCopy' {
         Should -Invoke -ModuleName Teardown Stop-CheckoutWorker -Times 1 -ParameterFilter { $RecordPath -eq 'rec.json' -and $EndSession }
         $r.outcome | Should -Be 'removed'
         Test-Path -LiteralPath $script:F.repo | Should -BeTrue
+    }
+}
+
+# Every committed change gets a cold reviewer, recorded as `<id>-review` with its own copy and
+# agent. These run the real cleanup and the real close-out against real git, with herdr faked and
+# the forge and the queue answered at close-out's own boundaries.
+Describe 'the cold reviewer goes with its helper' {
+    BeforeAll {
+        Import-Module "$PSScriptRoot\..\bin\ColdReview.psm1" -Force
+        Import-Module "$PSScriptRoot\..\bin\CloseOut.psm1" -Force
+
+        # A helper whose change was pushed and reviewed cold: the reviewer staged by the cold
+        # review's own call, its copy cut from the commit under review the way dispatch cuts it, and
+        # recorded as `<id>-review`. -HandBack writes the reviewer's findings and hands them back
+        # through Complete-ColdReview, as the Hand does once the reviewer settles.
+        function New-ReviewedHelper {
+            param($F, [string]$Name, [switch]$HandBack, [string]$PaneId = '')
+            $helper = New-WorkerCopy $F $Name -Push -PaneId $PaneId
+            $brief = Join-Path $F.data "$Name\brief.md"
+            Set-Content -LiteralPath $brief -Value @("# $Name", '', '## Goal', 'A change.', '',
+                                                     '## Requirements', '1. It works.')
+            $sha = "$(Invoke-Git $helper rev-parse HEAD)".Trim()
+            $reviewDir = Join-Path $F.data "$Name-review"
+            $null = New-ColdReviewStage -Name "$Name-review" -ReviewDirectory $reviewDir -RepoPath $F.repo `
+                        -Base 'main' -Head $sha -BriefPath $brief
+            $reviewer = New-CommitBaseCopy $F "$Name-review" -From $sha
+            if ($HandBack) { Complete-Review $F $Name }
+            [pscustomobject]@{ id = $Name; rid = "$Name-review"; helper = $helper; reviewer = $reviewer; sha = $sha }
+        }
+        function Complete-Review {
+            param($F, [string]$Name)
+            $reviewDir = Join-Path $F.data "$Name-review"
+            $report = Join-Path $reviewDir 'report.md'
+            Set-Content -LiteralPath $report -Value @('# Findings', '', 'verdict: clear')
+            $staged = (Get-Item -LiteralPath (Join-Path $reviewDir 'read-first\request.md')).LastWriteTimeUtc
+            (Get-Item -LiteralPath $report).LastWriteTimeUtc = $staged.AddMinutes(1)
+            $null = Complete-ColdReview -Worker $Name -DataPath $F.data 3>$null
+        }
+        # The reviewer's agent, live in its own copy, in the state herdr reports.
+        function Add-ReviewerAgent {
+            param($W, [string]$Status)
+            Add-FakePane -PaneId "p-$($W.rid)" -Cwd $W.reviewer -Workspace "ws-$($W.rid)" -Agent $W.rid
+            $script:Herdr.agents[$script:Herdr.agents.Count - 1] |
+                Add-Member -NotePropertyName agent_status -NotePropertyValue $Status
+        }
+        function Get-Record { param($F, [string]$Id) (Import-CrewState -Path $F.state).workers[$Id] }
+        function Test-TornDown {
+            param($F, [string]$Id)
+            $rec = Get-Record $F $Id
+            [bool]($rec.ContainsKey('torn_down_at') -and "$($rec.torn_down_at)")
+        }
+    }
+
+    BeforeEach {
+        Reset-FakeHerdr
+        Mock -ModuleName Teardown Get-HerdrLiveness { Get-FakeLiveness }
+        Mock -ModuleName Teardown Get-HerdrPaneInventory { Get-FakeInventory 'panes' }
+        Mock -ModuleName Teardown Get-HerdrWorkspaceInventory { Get-FakeInventory 'workspaces' }
+        Mock -ModuleName Teardown Remove-HerdrPane {
+            $gone = @($script:Herdr.panes | Where-Object { $_.pane_id -eq $PaneId })
+            foreach ($g in $gone) { $null = $script:Herdr.panes.Remove($g) }
+        }
+        Mock -ModuleName Teardown Remove-HerdrWorkspace {
+            $gone = @($script:Herdr.workspaces | Where-Object { $_.workspace_id -eq $WorkspaceId })
+            foreach ($g in $gone) { $null = $script:Herdr.workspaces.Remove($g) }
+        }
+        Mock -ModuleName Teardown Stop-HerdrAgent {
+            $script:Herdr.stops.Add($Name)
+            $gone = @($script:Herdr.agents | Where-Object { $_.name -eq $Name })
+            foreach ($g in $gone) { $null = $script:Herdr.agents.Remove($g) }
+            [pscustomobject]@{ stopped = $true; paneId = 'p1'; refused = ''; promptBox = '' }
+        }
+        # The screen-corrected state: herdr's own word, unless the fake says a prompt is showing.
+        $script:Prompting = @()
+        Mock -ModuleName Teardown Get-HerdrAgentState {
+            if ($script:Prompting -contains $Name) { return 'blocked' }
+            $a = @($script:Herdr.agents | Where-Object { $_.name -eq $Name }) | Select-Object -First 1
+            if (-not $a -or -not $a.PSObject.Properties['agent_status']) { return $null }
+            $a.agent_status
+        }
+        $script:Url = 'https://github.com/acme/acme-api/pull/7'
+        Mock -ModuleName CloseOut Invoke-CloseOutGh {
+            $body = @{ state = 'MERGED'; mergedAt = '2026-01-02T03:04:05Z'; mergeCommit = @{ oid = ('b' * 40) } }
+            [pscustomobject]@{ ok = $true; text = ($body | ConvertTo-Json -Depth 4); error = '' }
+        }
+        Mock -ModuleName CloseOut Invoke-CloseOutTasksAxi { [pscustomobject]@{ ok = $true; text = ''; error = '' } }
+        $script:F = New-Fixture
+    }
+
+    # Verify first: what a merge close-out does to the reviewer. Before this change the helper went
+    # and the reviewer's agent, pane, copy, branch and record all stayed.
+    It 'a merge close-out cleans up the helper''s reviewer as well - agent, pane, copy, branch and record' {
+        $w = New-ReviewedHelper $script:F 'w-rv' -HandBack
+        Add-FakePane -PaneId 'p21' -Cwd $w.reviewer -Workspace 'w21' -Agent 'w-rv-review'
+        $script:Herdr.agents[0] | Add-Member -NotePropertyName agent_status -NotePropertyValue 'idle'
+
+        $c = Complete-MergeCloseOut -WorkerId $w.id -PullRequest $script:Url -StatePath $script:F.state -Root $script:F.root
+
+        $c.outcome | Should -Be 'landed'
+        $c.cleanup.outcome | Should -Be 'removed'
+        $c.reviewer.status | Should -Be 'removed'
+        $c.reviewer.id | Should -Be 'w-rv-review'
+        $script:Herdr.stops | Should -Be @('w-rv-review')
+        @($script:Herdr.panes).Count | Should -Be 0
+        Test-Path -LiteralPath $w.reviewer | Should -BeFalse
+        Invoke-Git $script:F.repo branch --list 'worktree-w-rv-review' | Should -BeNullOrEmpty
+        Test-TornDown $script:F 'w-rv-review' | Should -BeTrue
+    }
+
+    # The four reviewers left running for hours were behind helpers cleaned up at `ready`, before
+    # the merge, so close-out's own cleanup never ran for them.
+    It 'a merge close-out cleans up the reviewer of a helper already cleaned up at ready' {
+        $w = New-ReviewedHelper $script:F 'w-early' -HandBack
+        Add-ReviewerAgent $w 'idle'
+        $s = Import-CrewState -Path $script:F.state
+        Set-CrewTornDown -State $s -WorkerId $w.id
+        Save-CrewState -State $s -Path $script:F.state
+
+        $c = Complete-MergeCloseOut -WorkerId $w.id -PullRequest $script:Url -StatePath $script:F.state -Root $script:F.root
+
+        $c.cleanupSkipped | Should -BeLike 'already cleaned up*'
+        $c.reviewer.status | Should -Be 'removed'
+        Test-Path -LiteralPath $w.reviewer | Should -BeFalse
+        Test-TornDown $script:F $w.rid | Should -BeTrue
+    }
+
+    It 'leaves a reviewer still working alone, naming why, while its helper is cleaned up' {
+        $w = New-ReviewedHelper $script:F 'w-busy' -HandBack
+        Add-ReviewerAgent $w 'working'
+
+        $c = Complete-MergeCloseOut -WorkerId $w.id -PullRequest $script:Url -StatePath $script:F.state -Root $script:F.root
+
+        $c.cleanup.outcome | Should -Be 'removed'
+        $c.reviewer.status | Should -Be 'left'
+        $c.reviewer.detail | Should -BeLike '*still working - herdr reports it working'
+        $c.reviewer.cleanup | Should -BeNullOrEmpty
+        $script:Herdr.stops.Count | Should -Be 0
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+        Test-TornDown $script:F $w.rid | Should -BeFalse
+    }
+
+    It 'leaves a reviewer herdr reports blocked alone - only idle or done is finished' {
+        $w = New-ReviewedHelper $script:F 'w-blocked' -HandBack
+        Add-ReviewerAgent $w 'blocked'
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*herdr reports it blocked'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'cleans up a reviewer herdr reports done' {
+        $w = New-ReviewedHelper $script:F 'w-done' -HandBack
+        Add-ReviewerAgent $w 'done'
+        (Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state).reviewer.status | Should -Be 'removed'
+        Test-Path -LiteralPath $w.reviewer | Should -BeFalse
+    }
+
+    It 'cleans up a reviewer whose agent is already gone' {
+        $w = New-ReviewedHelper $script:F 'w-gone' -HandBack
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'removed'
+        $r.reviewer.detail | Should -BeLike 'w-gone-review cleaned up:*'
+        Test-Path -LiteralPath $w.reviewer | Should -BeFalse
+    }
+
+    It 'leaves a reviewer alone, saying so, where herdr cannot be read' {
+        $w = New-ReviewedHelper $script:F 'w-blind' -HandBack
+        $s = Import-CrewState -Path $script:F.state
+        Set-CrewTornDown -State $s -WorkerId $w.id
+        Save-CrewState -State $s -Path $script:F.state
+        $script:Herdr.fail = 'herdr is down from the fake'
+        $r = [pscustomobject]@{ reviewer = (Remove-ColdReviewer -WorkerId $w.id -StatePath $script:F.state) }
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*its state could not be read - herdr is down from the fake'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'leaves a reviewer alone, saying so, where herdr gives no state for its agent' {
+        $w = New-ReviewedHelper $script:F 'w-nostatus' -HandBack
+        Add-ReviewerAgent $w ''
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*its state could not be read - herdr gave no state for its agent'
+    }
+
+    It 'leaves a reviewer alone, saying so, where its state read throws' {
+        $w = New-ReviewedHelper $script:F 'w-statethrows' -HandBack
+        Add-ReviewerAgent $w 'idle'
+        Mock -ModuleName Teardown Get-HerdrAgentState { throw 'agent read failed from the fake' }
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*its state could not be read - agent read failed from the fake'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'leaves a reviewer herdr calls idle alone while a prompt is showing on its screen' {
+        $w = New-ReviewedHelper $script:F 'w-prompt' -HandBack
+        Add-ReviewerAgent $w 'idle'
+        $script:Prompting = @($w.rid)
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*herdr reports it blocked'
+        $script:Herdr.stops.Count | Should -Be 0
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'never cleans up a reviewer whose findings have not been handed back' {
+        $w = New-ReviewedHelper $script:F 'w-unread'
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.outcome | Should -Be 'removed'
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*no result has been handed back for*never cleaned up before that'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+        Test-TornDown $script:F $w.rid | Should -BeFalse
+    }
+
+    It 'never cleans up a reviewer whose handed-back result is for another commit' {
+        $w = New-ReviewedHelper $script:F 'w-stale' -HandBack
+        $result = Join-Path $script:F.data "$($w.id)\review-result.md"
+        (Get-Content -LiteralPath $result) -replace '^head: .*$', "head: $('c' * 40)" | Set-Content -LiteralPath $result
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*for another commit*'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'never reads a skip as a reviewer''s findings handed back' {
+        $w = New-ReviewedHelper $script:F 'w-skipverdict' -HandBack
+        $result = Join-Path $script:F.data "$($w.id)\review-result.md"
+        (Get-Content -LiteralPath $result) -replace '^verdict: .*$', 'verdict: skipped' | Set-Content -LiteralPath $result
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*carries skipped*'
+    }
+
+    It 'leaves a reviewer alone, naming the failed read, where its staged request is gone' {
+        $w = New-ReviewedHelper $script:F 'w-nostage' -HandBack
+        Remove-Item -LiteralPath (Join-Path $script:F.data "$($w.rid)\read-first\request.md")
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*could not be read (no staged review request is at*'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'leaves a reviewer alone, naming the failed read, where the helper''s result is not the review''s own' {
+        $w = New-ReviewedHelper $script:F 'w-foreign' -HandBack
+        Set-Content -LiteralPath (Join-Path $script:F.data "$($w.id)\review-result.md") -Value 'somebody else''s file'
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*could not be read*does not open with*'
+    }
+
+    It 'leaves a reviewer alone, naming the failed read, where the helper''s result is locked' {
+        $w = New-ReviewedHelper $script:F 'w-locked-result' -HandBack
+        $result = Join-Path $script:F.data "$($w.id)\review-result.md"
+        $lock = [System.IO.File]::Open($result, 'Open', 'Read', 'None')
+        try { $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state } finally { $lock.Dispose() }
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*handed-back result could not be read*'
+    }
+
+    It 'keeps a reviewer copy holding a change of its own, through the same refusals as any copy' {
+        $w = New-ReviewedHelper $script:F 'w-dirtyrv' -HandBack
+        Set-Content -LiteralPath (Join-Path $w.reviewer 'scratch.txt') -Value 'x'
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.outcome | Should -Be 'removed'
+        $r.reviewer.status | Should -Be 'kept'
+        $r.reviewer.detail | Should -BeLike '*uncommitted changes*'
+        $r.reviewer.cleanup.outcome | Should -Be 'kept'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+        Test-TornDown $script:F $w.rid | Should -BeFalse
+    }
+
+    It 'leaves the reviewer with a helper the cleanup kept' {
+        $w = New-ReviewedHelper $script:F 'w-keephelper' -HandBack
+        Set-Content -LiteralPath (Join-Path $w.helper 'unsaved.txt') -Value 'x'
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.outcome | Should -Be 'kept'
+        $r.reviewer.status | Should -Be 'left'
+        $r.reviewer.detail | Should -BeLike '*its helper w-keephelper was kept*'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    # Step 8b's cleanup of work that delivered only a report - review-only, or a read-only
+    # investigation - is the same Remove-WorkerCopy, so its reviewer goes the same way.
+    It 'cleans up the reviewer of work closed out as reported, with no merge' {
+        $w = New-ReviewedHelper $script:F 'w-reported' -HandBack
+        $s = Import-CrewState -Path $script:F.state
+        Set-CrewStage -State $s -WorkerId $w.id -Stage 'reported'
+        Save-CrewState -State $s -Path $script:F.state
+        $r = Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state
+        $r.outcome | Should -Be 'removed'
+        $r.reviewer.status | Should -Be 'removed'
+        Test-Path -LiteralPath $w.reviewer | Should -BeFalse
+    }
+
+    It 'answers none for a helper with no reviewer recorded, and never looks for a folder' {
+        $copy = New-WorkerCopy $script:F 'w-solo' -Push
+        # A folder named like a reviewer, with no record, is not a reviewer.
+        $null = New-Item -ItemType Directory -Force -Path (Join-Path $script:F.repo '.claude\worktrees\w-solo-review')
+        $r = Remove-WorkerCopy -WorkerId 'w-solo' -StatePath $script:F.state
+        $r.reviewer.status | Should -Be 'none'
+        $r.reviewer.id | Should -Be 'w-solo-review'
+        Test-Path -LiteralPath (Join-Path $script:F.repo '.claude\worktrees\w-solo-review') | Should -BeTrue
+    }
+
+    It 'answers already-removed for a reviewer whose cleanup already finished' {
+        $w = New-ReviewedHelper $script:F 'w-twice' -HandBack
+        $s = Import-CrewState -Path $script:F.state
+        Set-CrewTornDown -State $s -WorkerId $w.rid
+        Save-CrewState -State $s -Path $script:F.state
+        (Remove-WorkerCopy -WorkerId $w.id -StatePath $script:F.state).reviewer.status | Should -Be 'already-removed'
+    }
+
+    It 'leaves the reviewer with a helper close-out did not clean up on an open hold' {
+        $w = New-ReviewedHelper $script:F 'w-parked' -HandBack
+        $s = Import-CrewState -Path $script:F.state
+        Set-CrewWaitingOn -State $s -WorkerId $w.id -HoldKey 'w-parked-decision'
+        Save-CrewState -State $s -Path $script:F.state
+        Mock -ModuleName CloseOut Invoke-CloseOutTasksAxi {
+            if ($Arguments[0] -eq 'show') {
+                return [pscustomobject]@{ ok = $true; error = ''
+                    text = "task:`n  id: w-parked-decision`n  title: a decision`n  state: open`n" }
+            }
+            [pscustomobject]@{ ok = $true; text = ''; error = '' }
+        }
+
+        $c = Complete-MergeCloseOut -WorkerId $w.id -PullRequest $script:Url -StatePath $script:F.state -Root $script:F.root
+
+        $c.cleanupSkipped | Should -BeLike 'parked on hold*'
+        $c.reviewer.status | Should -Be 'left'
+        $c.reviewer.detail | Should -BeLike '*its helper w-parked was not cleaned up'
+        Test-Path -LiteralPath $w.reviewer | Should -BeTrue
+    }
+
+    It 'throws for a helper crew.json does not know' {
+        { Remove-ColdReviewer -WorkerId 'nobody' -StatePath $script:F.state } | Should -Throw '*no reviewer recorded for it*'
+    }
+
+    It 'reads the installation''s own crew record when no path is passed' {
+        $w = New-ReviewedHelper $script:F 'w-default' -HandBack
+        $saved = $env:KINGSHAND_HOME
+        try {
+            $env:KINGSHAND_HOME = $script:F.root
+            (Remove-ColdReviewer -WorkerId $w.id).status | Should -Be 'removed'
+        } finally { $env:KINGSHAND_HOME = $saved }
     }
 }
 
@@ -647,6 +1407,104 @@ Describe 'Get-WorkerLeftovers, Format-WorkerLeftovers and Invoke-WorkerSweep' {
 
         $r.kept[0].why | Should -Be 'unlisted folder still holds files - check it by hand'
         Test-Path -LiteralPath (Join-Path $left '.git') | Should -BeTrue
+    }
+
+    # A copy whose record is stale - Crew.psm1's header owns the rule - is counted on its own list
+    # with its size, and the sweep never touches it: removing one is the King's call.
+    Context 'copies held by stale records' {
+        BeforeAll {
+            function Set-RecordAge {
+                param($F, [string]$Id, [double]$Days)
+                $s = Import-CrewState -Path $F.state
+                $s.workers[$Id].dispatched_at = (Get-Date).ToUniversalTime().AddDays(-$Days).ToString('o')
+                Save-CrewState -State $s -Path $F.state
+            }
+        }
+
+        It 'counts a stale record''s copy, sizes it on request, and the sweep leaves it alone' {
+            $old = New-WorkerCopy $script:F 'w-stale' -Stage 'ready' -Push
+            Set-RecordAge $script:F 'w-stale' 20
+            $null = New-WorkerCopy $script:F 'w-fresh' -Stage 'ready' -Push
+
+            $l = Get-WorkerLeftovers @script:Paths
+            @($l.staleCopies | ForEach-Object name) | Should -Be @('w-stale')
+            $l.staleCopies[0].workerId | Should -Be 'w-stale'
+            $l.staleCopies[0].bytes | Should -BeNullOrEmpty -Because 'unmeasured is not zero'
+            $l.staleBytes | Should -BeNullOrEmpty
+            @($l.copies).Count | Should -Be 0 -Because 'the sweep''s own list stays as it was'
+            Format-WorkerLeftovers -Leftovers $l | Should -Be ''
+
+            $sized = Get-WorkerLeftovers @script:Paths -MeasureSize
+            $sized.staleCopies[0].bytes | Should -BeGreaterThan 0
+            $sized.staleBytes | Should -Be $sized.staleCopies[0].bytes
+
+            $r = Invoke-WorkerSweep @script:Paths
+            $r.summary | Should -BeLike '*0 leftover copies removed*'
+            Test-Path -LiteralPath $old | Should -BeTrue
+        }
+
+        # The digest tells the King to run -MeasureSize, and with nothing stale it must answer zero
+        # rather than throw: no copies hold no bytes.
+        It 'sizes no stale copies as zero bytes rather than failing' {
+            $null = New-WorkerCopy $script:F 'w-fresh' -Stage 'ready' -Push
+
+            $l = Get-WorkerLeftovers @script:Paths -MeasureSize
+            @($l.staleCopies).Count | Should -Be 0
+            $l.staleBytes | Should -Be 0
+            $l.staleCopiesError | Should -Be ''
+        }
+
+        It 'counts the copy of a record moved to the archive' {
+            $old = New-WorkerCopy $script:F 'w-archived' -Stage 'dispatched' -Push
+            Set-RecordAge $script:F 'w-archived' 20
+            $null = Move-CrewToArchive -WorkerId 'w-archived' -Reason 'test' -StatePath $script:F.state `
+                -Liveness ([pscustomobject]@{ state = 'none'; workers = @(); read = ''; evidence = '' })
+
+            $l = Get-WorkerLeftovers @script:Paths
+            @($l.staleCopies | ForEach-Object path) | Should -Be @($old)
+            @($l.staleCopies | ForEach-Object workerId) | Should -Be @('w-archived') -Because 'the worker id, not the archive key'
+        }
+
+        It 'does not count a stale record''s copy that unfinished live work still points at' {
+            $old = New-WorkerCopy $script:F 'w-shared' -Stage 'ready' -Push
+            Set-RecordAge $script:F 'w-shared' 20
+            $s = Import-CrewState -Path $script:F.state
+            Add-CrewWorker -State $s -WorkerId 'w-relaunch' -Ticket 'w-shared' -Kind 'adhoc' -Repo 'acme-api' `
+                           -Worktree $old -Branch 'worktree-w-shared' -Brief 'b'
+            Save-CrewState -State $s -Path $script:F.state
+
+            @((Get-WorkerLeftovers @script:Paths).staleCopies).Count | Should -Be 0
+        }
+
+        It 'says the stale copies are unreadable, never none, when liveness cannot be read' {
+            $null = New-WorkerCopy $script:F 'w-stale' -Stage 'ready' -Push
+            Set-RecordAge $script:F 'w-stale' 20
+            $script:Herdr.fail = 'agent list failed in the fake'
+
+            $l = Get-WorkerLeftovers @script:Paths
+            $null -eq $l.staleCopies | Should -BeTrue
+            $l.staleCopiesError | Should -BeLike '*stale records could not be read*agent list failed in the fake*'
+        }
+
+        It 'says the stale copies are unreadable when the archive is not one it can read' {
+            Set-Content -LiteralPath (Join-Path (Split-Path $script:F.state) 'crew-archive.json') -Value '{"x":1}'
+            $l = Get-WorkerLeftovers @script:Paths
+            $null -eq $l.staleCopies | Should -BeTrue
+            $l.staleCopiesError | Should -BeLike '*not a crew archive*'
+            @($l.problems).Count | Should -Be 0 -Because 'the existing counts read exactly as before'
+        }
+
+        It 'says the size is unread, never a partial sum, when one copy cannot be walked' {
+            $null = New-WorkerCopy $script:F 'w-stale' -Stage 'ready' -Push
+            Set-RecordAge $script:F 'w-stale' 20
+            Mock -ModuleName Teardown Get-ChildItem { Microsoft.PowerShell.Management\Get-ChildItem @PesterBoundParameters }
+            Mock -ModuleName Teardown Get-ChildItem { throw 'access denied from the fake' } -ParameterFilter { $Recurse }
+
+            $l = Get-WorkerLeftovers @script:Paths -MeasureSize
+            @($l.staleCopies).Count | Should -Be 1
+            $l.staleCopies[0].bytes | Should -BeNullOrEmpty
+            $l.staleBytes | Should -BeNullOrEmpty
+        }
     }
 
     # The Hand calls all three with no paths, so the defaults - the installation root's own
@@ -825,7 +1683,8 @@ branch_sync:
         $script:Copy = New-WorkerCopy $script:F 'w-pause' -Stage 'implementing' -PaneId 'p1'
         Add-FakePane -PaneId 'p1' -Cwd $script:Copy -Workspace 'w1' -Agent 'w-pause'
         $script:Record = Join-Path $script:F.data 'w-pause\pause.md'
-        $script:Suspend = { Suspend-Worker -WorkerId 'w-pause' -StatePath $script:F.state -DataPath $script:F.data }
+        $script:Projects = Join-Path $script:F.root 'projects'
+        $script:Suspend = { Suspend-Worker -WorkerId 'w-pause' -StatePath $script:F.state -DataPath $script:F.data -ProjectsRoot $script:Projects }
     }
 
     It 'ends a running gate run, stops the worker, closes its pane, keeps the copy and writes the record' {
@@ -856,10 +1715,11 @@ branch_sync:
         $text.Contains('- Stage before the pause: implementing') | Should -BeTrue
         $text.Contains('run 01RUN read running; steps: review completed, test running') | Should -BeTrue
         $text.Contains('## Uncommitted files') | Should -BeTrue
-        $text.Contains("Set-CrewRelaunch -State `$s -WorkerId 'w-pause'") | Should -BeTrue
-        $text.Contains("New-HerdrPane -Cwd '$($script:Copy)'") | Should -BeTrue
+        $text.Contains("Start-WorkerRelaunch -WorkerId 'w-pause' -StatePath '$($script:F.state)'") | Should -BeTrue
+        $text.Contains('- Conversation: none to resume, so the resume starts fresh (none:') | Should -BeTrue
 
         (Import-CrewState -Path $script:F.state).workers['w-pause'].stage | Should -Be 'paused'
+        (Import-CrewState -Path $script:F.state).workers['w-pause'].Contains('session_id') | Should -BeFalse
         @((Get-IndexEntries -Project 'acme-api' -DataPath $script:F.data) | Where-Object { $_.path -like '*w-pause\pause.md' }).Count |
             Should -Be 1
     }
@@ -947,20 +1807,34 @@ branch_sync:
         $resume = ([regex]::Match($text, '(?s)```powershell\r?\n(.*?)\r?\n```')).Groups[1].Value
         $resume | Should -Not -BeNullOrEmpty
 
-        Import-Module "$PSScriptRoot\..\bin\Herdr.psm1"
-        Mock Start-HerdrServer { $script:Herdr.stops.Add('server') }
-        Mock New-HerdrPane { 'p9' }
-        Mock Start-HerdrAgent { [pscustomobject]@{ name = $Name } }
-        Mock Get-HerdrAgentState { 'idle' }
-        Mock Send-HerdrPrompt { [pscustomobject]@{ blocked = $true } }
+        Mock -ModuleName Teardown Start-HerdrServer { $script:Herdr.stops.Add('server') }
+        Mock -ModuleName Teardown New-HerdrPane { 'p9' }
+        Mock -ModuleName Teardown Start-HerdrAgent { [pscustomobject]@{ name = $Name } }
+        Mock -ModuleName Teardown Get-HerdrAgentState { 'idle' }
+        Mock -ModuleName Teardown Send-HerdrPrompt { [pscustomobject]@{ blocked = $true } }
 
         { Invoke-Expression $resume } | Should -Throw '*did not take its prompt*'
         (Import-CrewState -Path $script:F.state).workers['w-pause'].stage | Should -Be 'paused'
         $script:Herdr.stops | Should -Contain 'server'
 
-        Mock Send-HerdrPrompt { [pscustomobject]@{ status = 'idle' } }
+        Mock -ModuleName Teardown Send-HerdrPrompt { [pscustomobject]@{ status = 'idle' } }
         Invoke-Expression $resume
         (Import-CrewState -Path $script:F.state).workers['w-pause'].stage | Should -Be 'dispatched'
+    }
+
+    It 'records the conversation the resume picks back up, read from the copy''s newest transcript' {
+        $script:Gate.readings.Enqueue((New-GateReading -Status 'no-run' -RunStatus ''))
+        $id = '11111111-2222-4333-8444-555555555555'
+        $folder = Join-Path $script:Projects ($script:Copy -replace '[^A-Za-z0-9]', '-')
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        Set-Content -LiteralPath (Join-Path $folder "$id.jsonl") -Value "{`"sessionId`":`"$id`"}"
+
+        $r = & $script:Suspend
+
+        $r.outcome | Should -Be 'paused'
+        (Get-Content -LiteralPath $r.record -Raw).Contains("- Conversation: $id - the resume picks this conversation back up") |
+            Should -BeTrue
+        (Import-CrewState -Path $script:F.state).workers['w-pause'].session_id | Should -Be $id
     }
 
     It 'reports pane-closed when one of several workers in the copy had its pane closed' {
@@ -1044,6 +1918,59 @@ branch_sync:
         $r.failedStep | Should -Be 'custody'
         ($r.steps | Where-Object step -eq 'custody').detail | Should -BeLike '*blocked_wrong_branch*no binding*nothing was moved*'
         $script:Gate.calls | Should -Not -Contain 'axi sync --recover'
+        $script:Herdr.stops.Count | Should -Be 0
+    }
+
+    It 'carries on to the stop when the branch is already user owned and equal, with nothing to recover' {
+        $gateHead = 'c' * 40
+        $script:Gate.readings.Enqueue((New-GateReading -RunStatus 'running'))
+        $script:Gate.readings.Enqueue((New-GateReading -RunStatus 'cancelled'))
+        $script:Gate.checks.Enqueue((New-SyncAnswer 'blocked_pipeline_owned_active' 'equal' $gateHead))
+        $script:Gate.checks.Enqueue((New-SyncAnswer 'user_owned' 'equal' $gateHead))
+
+        $r = & $script:Suspend
+
+        $r.outcome | Should -Be 'paused'
+        $r.failedStep | Should -Be ''
+        @($r.steps | ForEach-Object { $_.step }) | Should -Be @('read', 'gate', 'custody', 'stop', 'pane', 'record')
+        ($r.steps | Where-Object step -eq 'custody').detail | Should -BeLike '*nothing to recover*user_owned, equal*'
+        $script:Gate.calls | Should -Be @('axi sync --check', 'axi abort --run 01RUN', 'axi sync --check')
+        $script:Gate.rescues.Count | Should -Be 0
+        $script:Herdr.stops | Should -Be @('w-pause')
+        @($script:Herdr.panes).Count | Should -Be 0
+        (Get-Content -LiteralPath $r.record -Raw).Contains('- Gate commits: nothing to recover - the branch reads user_owned, equal') |
+            Should -BeTrue
+        (Import-CrewState -Path $script:F.state).workers['w-pause'].stage | Should -Be 'paused'
+    }
+
+    It 'still moves nothing when the branch is user owned but <relation>' -ForEach @(
+        @{ relation = 'behind' }
+        @{ relation = 'ahead' }
+        @{ relation = 'diverged' }
+    ) {
+        $script:Gate.readings.Enqueue((New-GateReading -RunStatus 'cancelled'))
+        $script:Gate.checks.Enqueue((New-SyncAnswer 'user_owned' $relation ('d' * 40)))
+
+        $r = & $script:Suspend
+
+        $r.outcome | Should -Be 'failed'
+        $r.failedStep | Should -Be 'custody'
+        ($r.steps | Where-Object step -eq 'custody').detail | Should -BeLike "*safety user_owned, relation $relation*nothing was moved*"
+        $script:Gate.calls | Should -Not -Contain 'axi sync --recover'
+        $script:Herdr.stops.Count | Should -Be 0
+        Test-Path -LiteralPath $script:Record | Should -BeFalse
+    }
+
+    It 'reads a user owned answer with no relation as unreadable, never as equal' {
+        $script:Gate.readings.Enqueue((New-GateReading -RunStatus 'running'))
+        $script:Gate.readings.Enqueue((New-GateReading -RunStatus 'cancelled'))
+        $script:Gate.checks.Enqueue((New-SyncAnswer 'blocked_pipeline_owned_active' 'equal'))
+        $script:Gate.checks.Enqueue((New-SyncAnswer 'user_owned' ''))
+
+        $r = & $script:Suspend
+
+        $r.failedStep | Should -Be 'custody'
+        ($r.steps | Where-Object step -eq 'custody').detail | Should -BeLike '*could not be read*relation is missing*'
         $script:Herdr.stops.Count | Should -Be 0
     }
 
@@ -1339,5 +2266,137 @@ branch_sync:
     It 'throws for a worker crew.json does not know' {
         { Suspend-Worker -WorkerId 'nobody' -StatePath $script:F.state -DataPath $script:F.data } |
             Should -Throw '*nothing recorded to pause*'
+    }
+}
+
+# Start-WorkerRelaunch with herdr faked: every prompt sent is recorded in order, with whether it
+# was waited on. The copy and crew.json are real; the transcript folder is a test folder.
+Describe 'Start-WorkerRelaunch' {
+    BeforeEach {
+        $script:Sent = [System.Collections.Generic.List[object]]::new()
+        $script:AfterResume = 'done'      # the state the worker reads once /resume has been sent
+        $script:ResumeThrows = $false
+        $script:PromptBlocked = $false
+        Mock -ModuleName Teardown Start-HerdrServer { $script:Sent.Add('server') }
+        Mock -ModuleName Teardown New-HerdrPane { 'p9' }
+        Mock -ModuleName Teardown Start-HerdrAgent { [pscustomobject]@{ name = $Name } }
+        Mock -ModuleName Teardown Get-HerdrAgentState {
+            if (@($script:Sent | Where-Object { "$_" -like '/resume *' }).Count -gt 0) { return $script:AfterResume }
+            'idle'
+        }
+        Mock -ModuleName Teardown Send-HerdrPrompt {
+            if ($Text -like '/resume *' -and $script:ResumeThrows) { throw 'herdr agent prompt: timeout - waited' }
+            $script:Sent.Add($Text)
+            if ($Text -like '/resume *') { if (-not $Wait) { throw '/resume was sent without waiting' } }
+            elseif ($script:PromptBlocked) { return [pscustomobject]@{ blocked = $true; error = 'agent_blocked' } }
+            [pscustomobject]@{ agent_status = 'idle' }
+        }
+
+        $script:F = New-Fixture
+        $script:Copy = New-WorkerCopy $script:F 'w-again' -Stage 'paused' -PaneId 'p1'
+        $script:Projects = Join-Path $script:F.root 'projects'
+        $script:Id = '11111111-2222-4333-8444-555555555555'
+        $script:Relaunch = {
+            Start-WorkerRelaunch -WorkerId 'w-again' -Prompt 'read your brief' -StatePath $script:F.state `
+                                 -ProjectsRoot $script:Projects
+        }
+        function Add-Transcript {
+            $folder = Join-Path $script:Projects ($script:Copy -replace '[^A-Za-z0-9]', '-')
+            New-Item -ItemType Directory -Force -Path $folder | Out-Null
+            Set-Content -LiteralPath (Join-Path $folder "$($script:Id).jsonl") -Value "{`"sessionId`":`"$($script:Id)`"}"
+        }
+    }
+
+    It 'sends /resume first and waits on it, then the prompt, and records the session it resumed' {
+        Add-Transcript
+        $r = & $script:Relaunch
+
+        $r.start     | Should -Be 'resumed'
+        $r.sessionId | Should -Be $script:Id
+        $r.paneId    | Should -Be 'p9'
+        @($script:Sent) | Should -Be @('server', "/resume $($script:Id)", 'read your brief')
+        $rec = (Import-CrewState -Path $script:F.state).workers['w-again']
+        $rec.stage      | Should -Be 'dispatched'
+        $rec.pane_id    | Should -Be 'p9'
+        $rec.session_id | Should -Be $script:Id
+    }
+
+    It 'starts fresh with only the prompt when there is no transcript, and says so' {
+        $r = & $script:Relaunch
+
+        $r.start     | Should -Be 'fresh'
+        $r.sessionId | Should -Be ''
+        $r.detail    | Should -BeLike 'starting fresh:*'
+        @($script:Sent) | Should -Be @('server', 'read your brief')
+        $rec = (Import-CrewState -Path $script:F.state).workers['w-again']
+        $rec.stage | Should -Be 'dispatched'
+        $rec.Contains('session_id') | Should -BeFalse
+    }
+
+    It 'stops before the prompt when the worker sits on a prompt after /resume, answering nothing' {
+        Add-Transcript
+        $script:AfterResume = 'blocked'
+        { & $script:Relaunch } | Should -Throw '*blocked on a prompt in pane p9 after /resume*'
+        @($script:Sent) | Should -Not -Contain 'read your brief'
+        (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
+    }
+
+    It 'stops naming the pane when the worker does not settle after /resume' {
+        Add-Transcript
+        $script:ResumeThrows = $true
+        { & $script:Relaunch } | Should -Throw '*did not settle after /resume*timeout*'
+        @($script:Sent) | Should -Not -Contain 'read your brief'
+        (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
+    }
+
+    It 'sends nothing and leaves the record when herdr starts no worker' {
+        Add-Transcript
+        Mock -ModuleName Teardown Start-HerdrAgent { $null }
+        { & $script:Relaunch } | Should -Throw '*herdr started no worker in pane p9*'
+        @($script:Sent) | Should -Be @('server')
+        (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
+    }
+
+    It 'sends nothing, not even /resume, to a worker that starts on a prompt' {
+        Add-Transcript
+        Mock -ModuleName Teardown Get-HerdrAgentState { 'blocked' }
+        { & $script:Relaunch } | Should -Throw '*blocked on a prompt in pane p9 - read it before answering*'
+        @($script:Sent) | Should -Be @('server')
+        (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
+    }
+
+    It 'leaves the record as it was when the prompt bounces' {
+        $script:PromptBlocked = $true
+        { & $script:Relaunch } | Should -Throw '*did not take its prompt*'
+        (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'paused'
+    }
+
+    It 'refuses a worker with no copy, a cleaned-up one, a checkout one and an unknown one, starting nothing' {
+        $s = Import-CrewState -Path $script:F.state
+        Add-CrewWorker -State $s -WorkerId 'w-gone' -Ticket 'w-gone' -Kind 'adhoc' -Repo 'acme-api' `
+                       -Worktree (Join-Path $script:F.root 'nowhere') -Branch 'b' -Brief 'f'
+        Add-CrewWorker -State $s -WorkerId 'w-done' -Ticket 'w-done' -Kind 'adhoc' -Repo 'acme-api' `
+                       -Worktree $script:Copy -Branch 'b' -Brief 'f'
+        Set-CrewTornDown -State $s -WorkerId 'w-done'
+        Add-CrewWorker -State $s -WorkerId 'w-co' -Ticket 'w-co' -Kind 'adhoc' -Repo 'acme-api' `
+                       -Worktree $script:F.repo -Branch 'b' -Brief 'f' -InCheckout -SettingsRecord 'r'
+        Save-CrewState -State $s -Path $script:F.state
+
+        foreach ($case in @(@('w-gone', '*no copy on disk*'), @('w-done', '*already cleaned up*'),
+                            @('w-co', '*own checkout*'), @('nobody', '*nothing recorded to relaunch*'))) {
+            { Start-WorkerRelaunch -WorkerId $case[0] -Prompt 'x' -StatePath $script:F.state -ProjectsRoot $script:Projects } |
+                Should -Throw $case[1]
+        }
+        @($script:Sent).Count | Should -Be 0
+    }
+
+    It 'reads the installation''s own crew.json when no state path is passed' {
+        $saved = $env:KINGSHAND_HOME
+        try {
+            $env:KINGSHAND_HOME = $script:F.root
+            $r = Start-WorkerRelaunch -WorkerId 'w-again' -Prompt 'read your brief' -ProjectsRoot $script:Projects
+            $r.start | Should -Be 'fresh'
+            (Import-CrewState -Path $script:F.state).workers['w-again'].stage | Should -Be 'dispatched'
+        } finally { $env:KINGSHAND_HOME = $saved }
     }
 }

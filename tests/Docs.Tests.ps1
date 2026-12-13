@@ -773,6 +773,50 @@ Describe 'merging on the forge is a per-repository permission, off unless declar
             -Phrase 'never merge it to make it true'
     }
 
+    # A forge merge once failed and close-out carried on: the worker was cleaned up and the work
+    # marked done as if it had merged. The read-back is the condition, and the command enforces it.
+    It 'Step 8a makes the forge read-back the condition for landed' {
+        $step = Get-MusterStep 'Step 8a'
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase ('**The pull request read back from the forge as merged is the condition for ' +
+                     '`landed`, and nothing else is** - not the merge command''s exit code, not ' +
+                     'what it printed, and not the user''s word alone.')
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase '$c = Complete-MergeCloseOut -WorkerId "<id>" -PullRequest "<full https:// URL>" -Merge $m'
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase ('**Any outcome but `landed` stops close-out where it is**: `merge-failed`, ' +
+                     '`still-open`,')
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase ('never set the stage, close the item or clean up by hand to finish what the ' +
+                     'command refused')
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase ('**The read-back below is GitHub-only too.** Where `gh` cannot read the pull ' +
+                     'request - a forge other than GitHub - `Complete-MergeCloseOut` comes back ' +
+                     '`unreadable` even when the user merged it, **and close-out stops there and is ' +
+                     'reported as the user''s to finish.**')
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase ('**The command reads the hold a worker''s pointer names exactly as Step 8b does, ' +
+                     'and cleans up only where that hold is closed**')
+        Assert-Phrase -Text $step -Where 'muster Step 8a' `
+            -Phrase ('Where it says the worker is parked on a hold still open, the worker goes to ' +
+                     'Step 6. Where it says the hold was not found or could not be read, that is a ' +
+                     'cause to establish, as Step 8b says, never a pass.')
+        $step.Contains("Set-CrewStage -State `$s -WorkerId `"<id>`" -Stage 'landed'") |
+            Should -BeFalse -Because 'landed is set by the command that confirmed the merge, never by hand here'
+    }
+
+    It 'every other mention of the read-back points at Step 8a' {
+        $nw = Get-DocText (Join-Path $script:Root '.claude\skills\nights-watch\SKILL.md')
+        Assert-Phrase -Text $nw -Where 'the nights-watch skill' `
+            -Phrase ('**A merge call is not a merge.** Close it out only through ' +
+                     '`Complete-MergeCloseOut -Merge $m`')
+        Assert-Phrase -Text (Get-HandSection 'Tooling') -Where 'the CLAUDE.md tooling table' `
+            -Phrase ('| `bin\CloseOut.psm1` | close-out after a forge merge: the merge call, the ' +
+                     'read-back of the pull request that is the only proof it merged')
+        Assert-Phrase -Text (Get-MusterStep 'Step 8b') -Where 'muster Step 8b' `
+            -Phrase 'A merge that was attempted and not confirmed stops close-out before this step'
+    }
+
     It 'the import skill defaults it off and never proposes it' {
         Assert-Phrase -Text (Get-DocText $script:ImportMd) -Where 'the import skill' `
             -Phrase ('**Default it off, never propose it, and write it only where the user ' +
@@ -905,7 +949,7 @@ Describe 'with yolo off, nothing goes to a server until the user says so' {
     # here, so the outward step is a steer rather than something the Hand does in the worktree.
     It 'the approved outward step is a steer to the live worker' {
         $step = Get-MusterStep 'Step 7 - Gate two'
-        $step | Should -Match 'Send-HerdrPrompt' -Because 'the worker pushes, not the Hand'
+        $step.Contains('Watch.ps1 steer <worker id>') | Should -BeTrue -Because 'the worker pushes, not the Hand'
         Assert-Phrase -Text $step -Where 'the landing gate' `
             -Phrase ('**That re-run is the price of holding the push back, and it is the ' +
                      'intended one**')
@@ -1200,6 +1244,8 @@ Describe 'the Hand arms a wait so a finished worker actually wakes it' {
                      'accounting for stale state.**')
         Assert-Phrase -Text $script:Step4 -Where 'muster Step 4' `
             -Phrase 'if you submit anything further yourself, wait for `working` first'
+        Assert-Phrase -Text $script:Step4 -Where 'muster Step 4' `
+            -Phrase 'wait for `working` first - `Watch.ps1 steer` does both.'
     }
 
     It 'never reads a turn that ended over unsent text as a completion' {
@@ -1446,6 +1492,10 @@ Describe 'teardown is one command whose header owns the order, and never kills' 
         Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `
             -Phrase '**`kept` is an answer to read, never one to force past.**'
         Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `
+            -Phrase 'cannot count as landed by hash or by content, is unlanded work'
+        Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `
+            -Phrase 'A base that could not be fetched or read is unread, not unlanded'
+        Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `
             -Phrase ('`prompt-box-not-empty` means the worker''s input box holds text and nothing ' +
                      'was sent - load `rally`.')
         Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `
@@ -1457,6 +1507,18 @@ Describe 'teardown is one command whose header owns the order, and never kills' 
             -Phrase '`Invoke-WorkerSweep` from the same module clears it by the same rules'
         Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `
             -Phrase 'The Hand runs it; nothing runs it on its own.'
+    }
+
+    # The stale-record rule is owned by bin\Crew.psm1's header; the skill and CLAUDE.md each carry
+    # one pointer to it, and the archive is listed among what the Hand owns.
+    It 'points at the stale-record rule rather than restating it, and lists the archive as owned' {
+        Assert-Phrase -Text $script:Step8b -Where 'muster Step 8b' `
+            -Phrase ('A record left unfinished and not live for over a week is counted on its own digest ' +
+                     'line instead - `bin\Crew.psm1`''s header owns which records those are and which move unasked.')
+        Assert-Phrase -Text (Get-DocText (Join-Path $script:Root 'CLAUDE.md')) -Where 'CLAUDE.md What you own' `
+            -Phrase ('`state\crew-archive.json` - stale worker records moved out of `crew.json`, never ' +
+                     'deleted. Written only by `Move-CrewToArchive`; `bin\Crew.psm1`''s header owns what is ' +
+                     'stale and what moves unasked.')
     }
 
     It 'records the pane id at dispatch, so cleanup can close it after an exit' {
@@ -1974,6 +2036,22 @@ Describe 'rally states what steering can and cannot do, and protects unlanded wo
             -Phrase '`muster` Step 6 owning the route the answer takes back'
         $text.Contains('reversible in minutes') |
             Should -BeFalse -Because 'the reversibility test is stated once, in petition'
+    }
+
+    It 'relaunches in the same copy, resuming the old conversation where its transcript is there' {
+        $text = Get-DocText $script:StuckMd
+        Assert-Phrase -Text $text -Where 'the relaunch step' `
+            -Phrase ('**It picks the worker''s old conversation back up with `/resume` when that ' +
+                     'conversation''s transcript is still there, and starts fresh otherwise; its ' +
+                     '`start` says which.**')
+        Assert-Phrase -Text $text -Where 'the relaunch step' `
+            -Phrase ('Where the copy is gone, dispatch a fresh one through the normal `muster` path ' +
+                     'instead.')
+        Assert-Phrase -Text $text -Where 'the relaunch step' `
+            -Phrase '**Arm a fresh watch on it straight after, as `muster` Step 4 describes**'
+        Assert-Phrase -Text $text -Where 'the relaunch step' -Phrase 'the watch that flagged it has ended.'
+        @(Get-CodeFence $script:StuckMd | Where-Object { $_.Contains('Start-WorkerRelaunch -WorkerId "<worker id>"') }).Count |
+            Should -Be 1 -Because 'the relaunch step hands the reader the relaunch call itself'
     }
 
     It 'warns that removing the worktree destroys the work, and gives the safe order' {
@@ -2832,7 +2910,8 @@ Describe 'muster keeps the backlog current across the whole lifecycle' {
             -Phrase ('Leave the item open at `ready`. Nothing has landed yet, and an item closed ' +
                      'here would report a merge the user has not made.')
         Assert-Phrase -Text $step -Where 'muster Step 8a' `
-            -Phrase 'close the backlog item in the same breath'
+            -Phrase ('only on a confirmed merge, sets `landed`, closes the backlog item with the ' +
+                     'pull request, and runs the cleanup')
     }
 
     It 'every backlog command in muster runs from $env:KINGSHAND_HOME' {
@@ -2899,10 +2978,10 @@ Describe 'survey Charted Next reads the real queue' {
 }
 
 Describe 'chronicle keeps the description that is its only trigger' {
-    # Nothing runs chronicle. There is no hook, no timer and no scheduled pass - it fires because the
-    # Hand reads this description in the skill listing every turn and recognises the situation
-    # in it. Delete the situation from the description and the skill still loads on /chronicle and
-    # otherwise never runs again, silently. That is why the trigger clause is pinned verbatim
+    # Nothing runs chronicle. There is no timer and no scheduled pass, and the one Stop hook only
+    # asks the Hand for it. The skill fires because the Hand reads this description in the skill
+    # listing every turn and recognises the situation in it. Delete the situation from the
+    # description and the skill still loads on /chronicle and otherwise never runs again, silently. That is why the trigger clause is pinned verbatim
     # rather than checked for a keyword.
     BeforeAll {
         $script:ChronicleFm   = Get-Frontmatter $script:ChronicleMd
@@ -2934,7 +3013,7 @@ Describe 'chronicle keeps the description that is its only trigger' {
             -Phrase ('Invoke `chronicle` when the user invokes `/chronicle`, before a session reset or ' +
                      'context compaction, or periodically to keep operational memory current.')
         Assert-Phrase -Text $text -Where 'the CLAUDE.md Skills section' `
-            -Phrase 'Nothing runs it on your behalf either.'
+            -Phrase 'Nothing runs it on your behalf either, but a `Stop` hook, on by default, asks for it'
     }
 }
 
@@ -3022,9 +3101,42 @@ Describe 'chronicle curates memory rather than accumulating it' {
     }
 }
 
+Describe 'the Stop hook asks for chronicle before the context compacts' {
+    # The hook can only ask; the Hand is what runs the pass. So the ask is answered by a rule in the
+    # always-loaded file, and the off switch is the King's alone. ChronicleGuard.Tests.ps1 tests the
+    # hook's behaviour through the script; these pin the rule the Hand obeys when it fires.
+    BeforeAll {
+        $script:GuardSkills = Get-HandSection 'Skills'
+    }
+
+    It 'CLAUDE.md tells the Hand to run chronicle when the hook asks, then carry on' {
+        Assert-Phrase -Text $script:GuardSkills -Where 'CLAUDE.md Skills' `
+            -Phrase ('**when a turn end is blocked with a request to run `chronicle`, run it, then ' +
+                     'carry on**')
+        Assert-Phrase -Text $script:GuardSkills -Where 'CLAUDE.md Skills' `
+            -Phrase 'once per crossing of a context token line set below where this machine compacts'
+    }
+
+    It 'CLAUDE.md keeps the off switch on the King''s word' {
+        Assert-Phrase -Text $script:GuardSkills -Where 'CLAUDE.md Skills' `
+            -Phrase ('**Turn it off only on the King''s word**, with `enabled: false` in ' +
+                     '`state\chronicle-guard.json`')
+    }
+
+    It 'chronicle runs its complete pass when the hook asks for one' {
+        Assert-Phrase -Text (Get-DocText $script:ChronicleMd) -Where 'the chronicle skill' `
+            -Phrase 'That includes a pass the `Stop` hook asked for when the context crossed its line'
+    }
+
+    It 'the guard script is listed in the Tooling table' {
+        Assert-Phrase -Text (Get-HandSection 'Tooling') -Where 'the CLAUDE.md tooling table' `
+            -Phrase '| `bin\Invoke-ChronicleGuard.ps1` |'
+    }
+}
+
 Describe 'a correction is written the moment it happens, into an inbox chronicle drains' {
     # Two halves of one mechanism, and neither works alone. Nothing made a learning get written when
-    # it was learned - chronicle only ever runs when the King asks for it, which is the "if someone
+    # it was learned - chronicle then ran only when the King asked for it, which is the "if someone
     # remembers" they rejected - and the offload sweep had no destination the Hand could write, so a
     # sweep that ran could never actually offload anything. The obligation is prose in an
     # always-loaded file and the drain is prose in a skill, so the text IS the mechanism here.
@@ -5364,7 +5476,77 @@ Describe 'the skills are project-local and nothing reaches into the user profile
             Assert-Phrase -Text (Get-HandSection 'Escalation and etiquette') -Where 'CLAUDE.md' `
                 -Phrase '**The usage pulse is on by default, so arm it once a session and relay its line as it comes.**'
             Assert-Phrase -Text (Get-HandSection 'Escalation and etiquette') -Where 'CLAUDE.md' `
-                -Phrase 'it speaks only when something has changed, so a silent interval is it working'
+                -Phrase ('it speaks when something has changed, plus one still-on line after each ' +
+                         'full quiet hour, so a silent interval under an hour is it working')
+        }
+
+        # A changed-only pulse that died and one with nothing to say both print nothing, and the
+        # King read that silence as breakage three times. vigil owns the still-on line; CLAUDE.md
+        # points at it. Usage.Tests.ps1 drives the behaviour; these pin the sentences.
+        It 'owns the still-on line after a full quiet hour, and says it is not a change' {
+            $v = Get-DocText (Join-Path $script:Root '.claude\skills\vigil\SKILL.md')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('**Once a full hour passes with nothing said, the pulse says one still-on ' +
+                         'line, then waits another full quiet hour before the next:**')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase 'still on, nothing new since 14:05 - 2 running'
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('**a silent interval under an hour is the pulse working, and an hour with ' +
+                         'no line at all is a pulse that has stopped**')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('A still-on line is not a change. It moves only the quiet hour''s clock, ' +
+                         'never what the pulse compares against')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase 'It takes no reading of its own'
+        }
+
+        # Merged and reported work whose helper still awaited cleanup was counted as running, and a
+        # failed liveness read would have read as nothing running. Usage.Tests.ps1 drives both through
+        # the code; these pin the rule.
+        It 'says running means live right now, and that an unreadable count is unknown' {
+            $v = Get-DocText (Join-Path $script:Root '.claude\skills\vigil\SKILL.md')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase '**Running means a helper live right now, never a stage in the record.**'
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('Work merged, reported or failed is left out even while its helper waits ' +
+                         'for cleanup')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('**Where liveness cannot be read the line says `running count unknown` and ' +
+                         'what could not be read**, never a number and never `nothing running`')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('Where liveness cannot be read but the record holds no unfinished work, ' +
+                         'nothing kingshand dispatched can be running, so the line says ' +
+                         '`nothing running` and takes no reading.')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase 'many workers are running, `nothing running`, or `running count unknown`'
+        }
+
+        # A record never follows a worker through its own work, so the pulse called a worker on its
+        # second gate park `starting`. Usage.Tests.ps1 drives the gate read through the code; these
+        # pin the rule.
+        It 'says a worker on its own work takes its phase from its gate run, and never guesses' {
+            $v = Get-DocText (Join-Path $script:Root '.claude\skills\vigil\SKILL.md')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('**A worker still on its own work takes its phase from its own gate run, ' +
+                         'never from the stage it was dispatched at.**')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('While the record is at `dispatched` or `implementing`, the gate run on ' +
+                         'the worker''s own branch decides')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('**A gate that cannot be read says `phase unreadable`**, never the stage ' +
+                         'it replaces.')
+            Assert-Phrase -Text $v -Where 'the vigil skill' `
+                -Phrase ('a stage it does not recognise is reported as `phase not known`, and a ' +
+                         'gate run it cannot read as `phase unreadable`')
+        }
+
+        It 'says in CLAUDE.md that silence means a working pulse only for under an hour' {
+            $r = Get-HandSection 'Recovery'
+            Assert-Phrase -Text $r -Where 'CLAUDE.md recovery' `
+                -Phrase ('The pulse can be quiet for up to an hour, so one that has stopped reads ' +
+                         'like one with nothing to say until an hour passes with no still-on line')
+            Assert-Phrase -Text $r -Where 'CLAUDE.md recovery' `
+                -Phrase 'Silence under an hour is the pulse working'
         }
 
         # THE ONE THAT MATTERS MOST. instructions.md is free prose written by a person, so a script
@@ -5460,16 +5642,16 @@ Describe 'the skills are project-local and nothing reaches into the user profile
                                            'nobody will notice')
         }
 
-        # R-006, and the boundary on it. One line at arming time is in scope; making a quiet pulse
-        # legible in general is its own piece of work and the skill says so rather than drifting
-        # into it.
+        # R-006, and the boundary on it. One line at arming time from the Hand; after that the
+        # pulse's own still-on line keeps a quiet hour legible, and the Hand adds nothing.
         It 'asks for one line at arming time and stops there' {
             $script:Vigil | Should -Match '\*\*Say in one line that it is on when you arm it\.\*\*'
             $script:Vigil | Should -Match ('a reader\s+who was never told the pulse started has no ' +
                                            'way to tell the quiet that follows from a pulse that\s+' +
                                            'never ran')
-            $script:Vigil | Should -Match ('making a quiet pulse legible in general\s+is somebody ' +
-                                           'else''s piece of work and deliberately not this one')
+            $script:Vigil | Should -Match ('One line, at arming time, and nothing further from you: ' +
+                                           'after that, the pulse''s own\s+still-on line is what ' +
+                                           'keeps a quiet hour legible\.')
         }
 
         It 'pins the line to one line, with the tail as a count' {
@@ -5540,7 +5722,8 @@ Describe 'the skills are project-local and nothing reaches into the user profile
         It 'never invents a percentage or a phase, and never narrates' {
             $script:Vigil | Should -Match 'It never invents a percentage'
             $script:Vigil | Should -Match 'It never invents a phase'
-            $script:Vigil | Should -Match 'a silent interval is the pulse\s+working'
+            $script:Vigil | Should -Match ('apart from the still-on line below, it never speaks ' +
+                                           'when\s+nothing has changed')
         }
 
         It 'states the refusal near the limit and that it fails open' {
@@ -6273,7 +6456,8 @@ Describe 'the skills are project-local and nothing reaches into the user profile
 # belongs to the predecessor and to nothing here. Prose drifts, and the only thing that catches it
 # is a test that reads the prose.
 #
-# The identifiers are exempt on purpose: crew.json, Crew.psm1 and Get-CrewStatus.ps1 are code, and
+# The identifiers are exempt on purpose: crew.json, crew-archive.json, Crew.psm1 and
+# Get-CrewStatus.ps1 are code, and
 # CLAUDE.md's translation table already forbids naming a script at the user. Renaming them is a
 # separate decision with a large blast radius, and it is not what leaked.
 # ---------------------------------------------------------------------------------------------
@@ -6296,7 +6480,7 @@ Describe 'no predecessor vocabulary survives in prose the user can see' {
             foreach ($line in (Get-Content -LiteralPath $file.FullName)) {
                 $n++
                 # Strip the identifiers first, then look for the bare word.
-                $stripped = $line -replace 'crew\.json|Crew\.psm1|Get-CrewStatus(\.ps1)?|Test-CrewPrereqs(\.ps1)?|(New|Add|Set|Get|Save|Import)-Crew\w*', ''
+                $stripped = $line -replace 'crew\.json|crew-archive\.json|Crew\.psm1|Get-CrewStatus(\.ps1)?|Test-CrewPrereqs(\.ps1)?|(New|Add|Set|Get|Save|Import)-Crew\w*', ''
                 if ($stripped -match '(?i)\bcrew\b') { "$($file.Name):${n}: $($line.Trim())" }
             }
         }
@@ -7749,6 +7933,53 @@ Describe 'the default branch and the integration branch are two things' {
     }
 }
 
+# The repository is public, and the gate's Testing evidence carried local temporary paths into
+# pull request bodies. `minimal` is the appendix mode that leaves Testing and Pipeline out;
+# `collapsed` still publishes them. Matched as a literal run of this repository's own lines,
+# never parsed, like the review guidance pin below.
+Describe 'the review gate keeps its test evidence out of pull request bodies' {
+    It 'sets the pull request appendix to minimal' {
+        $yaml = Join-Path $script:Root '.no-mistakes.yaml'
+        $raw  = (Get-Content -LiteralPath $yaml -Raw) -replace "`r`n", "`n"
+        $raw.Contains("`npr:`n  base_branch: dev`n  appendix: minimal`n") |
+            Should -BeTrue -Because 'any other appendix mode publishes the Testing evidence'
+    }
+}
+
+# The review gate's test-quality rule and statute's "Prose rules need tests" disagree about the
+# pins in this file, and the gate raised that as a decision on change after change, answered the
+# same way every time. The guidance in `.no-mistakes.yaml` settles it, so deleting the guidance
+# must fail here rather than show up as the next parked run.
+#
+# The key block is matched as one literal run of this repository's own lines, never parsed: a
+# commented-out copy does not match, and the file is ours, so its shape is closed. The guidance
+# itself is prose and is pinned like any other rule.
+Describe 'the review gate is told the prose pins in Docs.Tests.ps1 are the convention' {
+    BeforeAll {
+        $script:GateYaml = Join-Path $script:Root '.no-mistakes.yaml'
+        $script:GateRaw  = (Get-Content -LiteralPath $script:GateYaml -Raw) -replace "`r`n", "`n"
+        $script:GateText = Get-DocText $script:GateYaml
+    }
+
+    It 'scopes a review instruction to tests/Docs.Tests.ps1' {
+        $block = "`nreview:`n  path_instructions:`n    - path: tests/Docs.Tests.ps1`n" +
+                 "      instructions: >-`n"
+        $script:GateRaw.Contains($block) |
+            Should -BeTrue -Because 'the gate applies repository guidance only by path'
+    }
+
+    It 'says the pins are deliberate and not to raise them, and exempts nothing else' {
+        Assert-Phrase -Text $script:GateText -Where '.no-mistakes.yaml review guidance' `
+            -Phrase ('The assertions in tests/Docs.Tests.ps1 that pin wording in CLAUDE.md and ' +
+                     'the skills are this repository''s deliberate convention')
+        Assert-Phrase -Text $script:GateText -Where '.no-mistakes.yaml review guidance' `
+            -Phrase ('Do not raise a finding that these prose assertions only check that text ' +
+                     'appears, prove no behaviour, or should be dropped.')
+        Assert-Phrase -Text $script:GateText -Where '.no-mistakes.yaml review guidance' `
+            -Phrase 'Everything else in this file is reviewed as usual'
+    }
+}
+
 # Kingshand had no version at all: nothing said which copy you were running, and `git pull` - which
 # takes whatever was pushed last - was the only way to move. The rules below are what replaced that,
 # and every one of them is prose that nothing else in the suite would miss if it were deleted.
@@ -7911,6 +8142,16 @@ Describe 'the installation has a version, and one command moves it to a release'
         Assert-Phrase -Text $script:VersionDoc -Where 'the versioning record' `
             -Phrase ('The tag is cut on it, as one more step in a thing already being done, rather than ' +
                      'as a separate ceremony on its own schedule.')
+    }
+
+    It 'fast-forwards local main and dev after the tag is pushed, and never merges back into dev' {
+        Assert-Phrase -Text $script:VersionDoc -Where 'the versioning record' `
+            -Phrase ('**fast-forward local `main` to `origin/main` and local `dev` to ' +
+                     '`origin/dev`, both fast-forward only.**')
+        Assert-Phrase -Text $script:VersionDoc -Where 'the versioning record' `
+            -Phrase '**Never merge `main` or a release tag back into `dev`.**'
+        Assert-Phrase -Text $script:VersionDoc -Where 'the versioning record' `
+            -Phrase '**A refused fast-forward is reported as a divergence, and nothing is merged**'
     }
 
     It 'says a pre-release tag is not a release anybody is moved to' {
@@ -9189,60 +9430,91 @@ Describe 'a parked decision reaches the Hand, and the answer reaches the worker 
                      'the steer is sent; `muster` Step 6 owns that route and why the order matters.')
     }
 
-    # The answer travels by the steer that already exists. Asserted as runnable text rather than as
-    # prose about a steer: this is the one command the route depends on, and a described command is
-    # one nobody has run.
-    It 'Step 6 carries a runnable steer, not a description of one' {
+    # The answer travels by one call that steers and then watches. Asserted as runnable text
+    # rather than as prose about a steer: this is the one command the route depends on, and a
+    # described command is one nobody has run. The send and the wait were two acts, and the wait
+    # was the half that went missing, so the fence must hold the one call and none of the pair.
+    It 'Step 6 carries the one runnable steer-and-watch call, not the old pair' {
         $fence = @($script:RouteFences |
-            Where-Object { $_.Contains('Send-HerdrPrompt -Name "<worker id>" -Text "<the decision, and the reason for it>"') })
+            Where-Object { $_.Contains('Watch.ps1 steer <worker id> ''<the decision, and the reason for it>''') })
         $fence.Count | Should -Be 1 -Because 'the answer goes back by one steer, stated once'
-        $fence[0].Contains('Read-HerdrAgent -Name "<worker id>" -Lines 20') |
-            Should -BeTrue -Because 'a steer nobody read back is not a steer'
-        # Herdr.psm1 documents the race: `agent prompt` returns before the state machine moves, so
-        # a worker that is about to work still reads `idle` and a wait armed on the send returns at
-        # once claiming a completion. Step 4 already forbids that; the fence has to obey it.
-        $fence[0].Contains("Wait-HerdrAgent -Name ""<worker id>"" -Until 'working' -TimeoutMs 120000") |
-            Should -BeTrue -Because 'the worker has to leave idle before a fresh wait is armed over it'
+        $fence[0].Contains('Send-HerdrPrompt') |
+            Should -BeFalse -Because 'a bare send leaves the wait to be armed separately, and it was missed'
+        Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
+            -Phrase ('**Steer a worker with `Watch.ps1 steer` and never as a send followed by a ' +
+                     'separately armed wait.**')
+        Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
+            -Phrase ('only where that saw the text taken - the box empty and the worker read ' +
+                     'working - runs the same wait as `Watch.ps1 worker` and prints that wait''s ' +
+                     'one line. Where the text was not taken it prints one line naming why and ' +
+                     'waits on nothing.')
+        Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
+            -Phrase ('**Add `-Delivery` wherever Step 4 would arm `delivery`** - a worker whose ' +
+                     'brief runs the review gate - and the wait is `Watch.ps1 delivery`''s instead, ' +
+                     'so a steer always ends in the watch Step 4 gives that worker.')
+    }
+
+    # The landing gate's two steers are steer-then-watch pairs too, and they need the delivery
+    # watch because the approved run pushes through the gate.
+    It 'Step 7 sends both approval steers with the one call and its delivery watch' {
+        foreach ($text in @('Approved. Push the branch and open the pull request',
+                            'Approved. Run the gate line from the push-approved bullet')) {
+            $fence = @($script:RouteFences | Where-Object { $_.Contains($text) })
+            $fence.Count | Should -Be 1 -Because "the steer '$text' is stated once"
+            $fence[0].Contains('Watch.ps1 steer <worker id> ''') | Should -BeTrue
+            $fence[0].Contains("' -Delivery") | Should -BeTrue -Because 'a push runs the gate'
+            $fence[0].Contains('Send-HerdrPrompt') |
+                Should -BeFalse -Because 'a bare send leaves the wait to be armed separately'
+        }
+        Assert-Phrase -Text (Get-MusterStep 'Step 7') -Where 'muster Step 7' `
+            -Phrase ('the `-Delivery` on each steer above is that watch, since a push runs the gate.')
+    }
+
+    It 'rally''s steer rung steers with the one call' {
+        Assert-Phrase -Text (Get-DocText (Join-Path $script:Root '.claude\skills\rally\SKILL.md')) `
+            -Where 'rally escalation step 2' `
+            -Phrase ('send one corrective prompt with `Watch.ps1 steer`, which confirms it landed and ' +
+                     're-arms the watch that flagged it in the same call.')
+    }
+
+    It 'night''s watch sends the restart prompt with the one call' {
+        Assert-Phrase -Text (Get-DocText (Join-Path $script:Root '.claude\skills\nights-watch\SKILL.md')) `
+            -Where 'the nights-watch skill' `
+            -Phrase 'Send it with `Watch.ps1 steer`, which re-arms its wait in the same call.'
     }
 
     # Two failure modes of the steer itself, both already real in this repository: a prompt box
     # holding text nobody sent refuses the send outright, and a resumed worker with no wait armed is
     # the exact silence the Step 4 wait exists to prevent.
-    It 'Step 6 names the refused send and re-arms the wait on a resumed worker' {
+    It 'Step 6 names the refused send and says the steer''s wait is the re-armed one' {
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
             -Phrase ("The send is refused outright when that worker's input box already holds " +
                      'text this session did not write')
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
             -Phrase '`rally` owns what to do about it rather than `-AllowNonEmptyBox` being reached for here'
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
-            -Phrase ('**the worker is working again the moment the answer lands, so re-arm the ' +
-                     'Step 4 wait**')
+            -Phrase ('**the worker is working again the moment the answer lands, so the wait that ' +
+                     'woke you is spent** - the steer''s own wait is the re-armed Step 4 wait')
     }
 
-    # The ordering the fence depends on, said in prose as well, and pointed at the Step 4 bullet
+    # The ordering the call depends on, said in prose as well, and pointed at the Step 4 bullet
     # that already owns the reasoning rather than copying it down here.
-    It 'Step 6 arms the fresh wait only once the worker has left idle' {
-        # Single-quoted, because a backtick inside a double-quoted PowerShell string is the escape
-        # character and silently drops the backticks the literal line carries.
+    It 'Step 6 starts the fresh wait only once the worker has left idle' {
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
-            -Phrase ('**Arm it after that `-Until ''working''` line and never straight after the ' +
-                     'send.**')
+            -Phrase '**The steer''s wait starts only once the confirmation has read the worker working.**'
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
             -Phrase ('Step 4''s `Never arm the wait immediately after submitting a prompt without ' +
                      'accounting for stale state` bullet owns why')
-        # `Wait-HerdrAgent` returns $null for a timeout and for a herdr error alike, and the module
-        # names that ambiguity itself. So the null cannot be reported as a lost answer: a server
-        # that stopped answering while the worker took the steer looks identical, and every
-        # fail-closed path here has to name its own failure rather than pick one.
+        # A steer that was not taken includes one whose outcome could not be read, and that is
+        # never reported as a lost answer or a delivered one: every fail-closed path names its own
+        # failure rather than picking one.
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
-            -Phrase ('Where `working` never arrives inside those two minutes, the wait came back ' +
-                     '`$null` and that is two things at once: the answer never landed, or herdr ' +
-                     'stopped answering while the worker took it anyway.')
-        Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
-            -Phrase '**Do not report either one - the null does not say which.**'
+            -Phrase ('**A `NOT STEERED` line is the answer not landing, or not knowably landing - do ' +
+                     'not report either one as a delivered answer.**')
         Assert-Phrase -Text $script:RouteStep6 -Where 'muster Step 6' `
             -Phrase ('Read the screen and check what the worker is actually doing, and load ' +
-                     '`rally` where the screen cannot tell you')
+                     '`rally` where the screen cannot tell you, rather than sending the answer ' +
+                     'again')
     }
 
     # The close goes in before the send, so an interruption between the two leaves an answered
@@ -10868,6 +11140,15 @@ Describe 'night''s watch is regency plus queue-working, and merges only under +w
             -Phrase '**When the pool is empty the watch stops, and records that it stopped and why.**'
     }
 
+    # The call is pinned as the skill writes it, because a bare name once threw for its missing
+    # mandatory parameters mid-watch; NightsWatch.Tests.ps1 drives the same call through the code.
+    It 'shows the whole dispatch-slot call, and refuses the slot on an unknown liveness read' {
+        Assert-Phrase -Text $script:Nw -Where 'the nights-watch skill' `
+            -Phrase 'take `Test-WatchDispatchSlot -Options $opts` and a usage reading'
+        Assert-Phrase -Text $script:Nw -Where 'the nights-watch skill' `
+            -Phrase '**a liveness read that comes back unknown refuses the slot**'
+    }
+
     It 'states its merge token at the owner +merge already has, and admits it into hard rule 2' {
         Assert-Phrase -Text $script:NwHand -Where 'CLAUDE.md hard rule 2' `
             -Phrase ('**The one named exception is a merge while night''s watch is in force, which ' +
@@ -11034,11 +11315,41 @@ Describe 'the dependency pins are a contract with one owner' {
             -Phrase '**A breaking move stays pinned and becomes its own task**'
     }
 
+    # The rule is pinned here; that the report really exercises a bump in scratch before calling it
+    # non-breaking is tested through bin\Dependencies.psm1 in Dependencies.Tests.ps1.
+    It 'decides a breaking move by how the new version behaves, never by its number alone' {
+        Assert-Phrase -Text $script:StatutePins -Where 'the statute skill' `
+            -Phrase ('**Whether a move breaks is decided by how the new version behaves, never by its ' +
+                     'number alone**')
+        Assert-Phrase -Text $script:StatutePins -Where 'the statute skill' `
+            -Phrase ('installed into a scratch directory, called the way `bin\` calls it and read for ' +
+                     'the fields `bin\` reads, and a call that answers in a shape `bin\` cannot read ' +
+                     'makes the move breaking.')
+    }
+
+    It 'keeps a move the behaviour check could not settle pinned' {
+        Assert-Phrase -Text $script:StatutePins -Where 'the statute skill' `
+            -Phrase 'For each move whose `breaking` is false, bump the pin'
+        Assert-Phrase -Text $script:StatutePins -Where 'the statute skill' `
+            -Phrase '**A move whose `breaking` is blank was not settled and stays pinned**'
+    }
+
+    # That those three come back unchecked is tested through the code in Dependencies.Tests.ps1;
+    # this pins the procedure's word that a maintainer checks them by hand.
+    It 'says the review gate, herdr and lavish-axi always need the check by hand' {
+        Assert-Phrase -Text $script:StatutePins -Where 'the statute skill' `
+            -Phrase ('the review gate, herdr and lavish-axi always come back blank, because `bin\` ' +
+                     'reads answers of theirs no scratch copy produces: those three always need the ' +
+                     'check by hand')
+    }
+
     It 'points the update skill at the owner rather than restating it' {
         Assert-Phrase -Text $script:UpdatePins -Where 'the update skill' `
             -Phrase 'the `statute` skill''s Dependency pins section owns that contract'
         Assert-Phrase -Text $script:UpdatePins -Where 'the update skill' `
             -Phrase 'herdr is never replaced while its server is running'
+        Assert-Phrase -Text $script:UpdatePins -Where 'the update skill' `
+            -Phrase 'the review gate never while one of its runs is in progress'
     }
 }
 
@@ -11648,6 +11959,25 @@ Describe 'a change is reviewed cold before it leaves the machine' {
         }
     }
 
+    # Four reviewers once sat idle for hours after their helpers merged, holding dispatch slots,
+    # because cleaning them up was a separate step the Hand had to remember. tests\Teardown.Tests.ps1
+    # proves the cleanup; these pin that muster sends the reader to it rather than to a hand step.
+    It 'the reviewer is cleaned up at hand-back, its helper''s cleanup is the backstop, and both report it' {
+        foreach ($phrase in @(
+            'Then clean the reviewer up as Step 8b cleans up `review-only` work, with `Remove-WorkerCopy` on `<id>-review`, so it does not hold a dispatch slot while its helper gates.',
+            '**Its helper''s cleanup is the backstop:**',
+            'the helper''s own cleanup at Step 8b, or close-out at Step 8a, cleans up a reviewer still there, and `bin\Teardown.psm1`''s header owns when the reviewer is left alone instead.',
+            'then clean it up as Step 8b cleans up `review-only` work - it has no helper to go with.'
+        )) {
+            Assert-Phrase -Text $script:CrStep4 -Where 'muster Step 4' -Phrase $phrase
+        }
+        Assert-Phrase -Text (Get-MusterStep 'Step 8a') -Where 'muster Step 8a' `
+            -Phrase ('`$c.reviewer` says what happened to the worker''s cold reviewer; where it is ' +
+                     '`left` or `kept`, report its `.detail` with the rest of close-out.')
+        Assert-Phrase -Text (Get-MusterStep 'Step 8b') -Where 'muster Step 8b' `
+            -Phrase '$t.reviewer.status'
+    }
+
     It 'the checklist is written once, in the reviewer''s brief block' {
         foreach ($phrase in @(
             '1. **It does what was asked and nothing it was not.**',
@@ -11687,7 +12017,59 @@ Describe 'a change is reviewed cold before it leaves the machine' {
             -Phrase '| `bin\Wait-ColdReview.ps1` | a helper''s side of the cold review:'
         Assert-Phrase -Text $tooling -Where 'the CLAUDE.md tooling table' `
             -Phrase 'the Hand''s five watches as short verbs'
+        Assert-Phrase -Text $tooling -Where 'the CLAUDE.md tooling table' `
+            -Phrase ('and `steer`, which sends a worker its text and then runs the worker watch only ' +
+                     'where the text was taken')
         Assert-Phrase -Text (Get-HandSection 'What you own') -Where 'the CLAUDE.md What you own list' `
             -Phrase '- `data\<id>\review-request.md` and `data\<id>\review-result.md` - a helper''s request for its cold review and the result handed back'
+    }
+}
+
+Describe 'the Hand''s short verbs are named where each sequence is spelled out' {
+    It 'lists the module in the Tooling table' {
+        Assert-Phrase -Text (Get-HandSection 'Tooling') -Where 'the CLAUDE.md tooling table' `
+            -Phrase ('| `bin\HandVerbs.psm1` | one call each for five runs of calls the skills spell out - ' +
+                     'dispatch and record, start a cold review and record the reviewer, steer and ' +
+                     'confirm, register a decision answered in the King''s stead, close out read-only ' +
+                     'work - each stopping at the first step that fails and saying which steps ran |')
+    }
+
+    It 'muster names each verb at the step it runs, with what it refuses' {
+        $s4 = Get-MusterStep 'Step 4'
+        Assert-Phrase -Text $s4 -Where 'muster Step 4' `
+            -Phrase ('**`Start-RecordedWorker` in `bin\HandVerbs.psm1` runs this as one call** - ' +
+                     'Step 2''s brief index, the dispatch, the record or re-record, `tasks-axi start` ' +
+                     'and, while the King is away, the journal entry - and stops at the first step that ' +
+                     'fails, naming it and the steps that ran.')
+        Assert-Phrase -Text $s4 -Where 'muster''s cold review' `
+            -Phrase ('**`Start-RecordedColdReview -Worker "<id>" -RepoPath "<repo>"` from ' +
+                     '`bin\HandVerbs.psm1` makes the call above and that record in one**, reading the ' +
+                     'base recorded for the helper.')
+        Assert-Phrase -Text (Get-MusterStep 'Step 6') -Where 'muster Step 6' `
+            -Phrase ('It sends the text exactly as given through `Send-ConfirmedSteer` from ' +
+                     '`bin\HandVerbs.psm1`')
+        Assert-Phrase -Text (Get-MusterStep 'Step 7') -Where 'muster Step 7' `
+            -Phrase ('**`Complete-ReadOnlyCloseOut` from `bin\HandVerbs.psm1` runs this close-out as one ' +
+                     'call** - Step 6''s report index and backlog link, `reported`, the closed item, Step ' +
+                     '8b''s cleanup and the away journal - and refuses work whose branch carries a commit. ' +
+                     'It always closes the item, so it is the call only where `decree` holds nothing open on it.')
+    }
+
+    It 'fief sends each later fix with the steer verb, never a bare send' {
+        $fief = Get-DocText (Join-Path $script:Root '.claude\skills\fief\SKILL.md')
+        Assert-Phrase -Text $fief -Where 'the fief skill' `
+            -Phrase 'Then send the fix with `Watch.ps1 steer`, which sends it and re-arms the watch in one call.'
+        $fief.Contains('Then send the fix with `Send-HerdrPrompt`') |
+            Should -BeFalse -Because 'a bare send leaves the wait to be armed separately, and it was missed'
+    }
+
+    It 'decree names the verb for the in-stead row and leaves the decision with petition' {
+        Assert-Phrase -Text (Get-DocText (Join-Path $script:Root '.claude\skills\decree\SKILL.md')) -Where 'the decree skill' `
+            -Phrase ('**`Register-SteadDecision` in `bin\HandVerbs.psm1` runs the in-stead row as one ' +
+                     'call**, in its order, then the away journal''s `decided` entry with its mandatory ' +
+                     'basis. It decides nothing: whether the decision may be answered at all is ' +
+                     '`petition`''s, settled before the call. It is not the wrapper refused above - it adds no ' +
+                     'verb `tasks-axi` lacks, only runs `add`, `hold`, `block` and `done` - and this skill ' +
+                     'still owns the reason and note wording it fills in.')
     }
 }

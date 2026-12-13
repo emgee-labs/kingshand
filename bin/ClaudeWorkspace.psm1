@@ -30,12 +30,14 @@ Import-Module (Join-Path $PSScriptRoot 'Index.psm1')
 #   additionalDirectories: [...]     was --add-dir <briefdir>
 #
 #   hooks.PermissionRequest          the folder-edit grant, never a flag - see below
-#   permissions.allow: ['Monitor']   the Monitor tool, never a flag - see $script:WorkerAllowRules
+#   permissions.allow: [...]         the Monitor tool and serena's tools - see $script:WorkerAllowRules
 #   env                              the PowerShell tool switch, never a flag - see $script:WorkerEnv
+#   enabledMcpjsonServers: [...]     the project's own MCP servers - see Get-ProjectMcpServers
 #
 # It must be written INTO THE WORKTREE, not the repo. A worktree is a fresh checkout with no
-# .claude directory of its own, and settings.local.json is untracked, so nothing carries across
-# from the main checkout.
+# .claude directory of its own, and settings.local.json is usually untracked, so nothing carries
+# across from the main checkout. Where a project does track it, the write replaces the tracked file
+# in the copy, and the record of what was written - see below - is what lets cleanup put it back.
 #
 # THE defaultMode GRANT NO LONGER TAKES EFFECT FROM THIS FILE. Claude Code's permission-modes
 # documentation: "If you set bypassPermissions in [.claude/settings.json or
@@ -52,13 +54,97 @@ Import-Module (Join-Path $PSScriptRoot 'Index.psm1')
 # that tool (Claude Code's permissions documentation, "Match all uses of a tool"), and an untracked
 # settings.local.json applies its allow rules without the folder-trust step. Widening this list is
 # a decision of its own, not a convenience.
-$script:WorkerAllowRules = @('Monitor')
+#
+# mcp__serena__* is every tool of the serena MCP server, which otherwise asks on each use and parked
+# a worker's review twice. The King chose a lasting allowance for it over answering each prompt.
+# The permissions documentation: "To match every tool from an MCP server, write mcp__<server>__*",
+# and an allow glob is honoured only after a literal mcp__<server>__ prefix, so this names one
+# server and no other. Where a machine has no serena server the rule matches nothing.
+$script:WorkerAllowRules = @('Monitor', 'mcp__serena__*')
 
 # The environment every worker gets. On macOS and Linux Claude Code's PowerShell tool is opt-in, and
 # every command a brief or a skill hands a worker is written as PowerShell, so a worker without it
 # has only a Bash tool to run them through. On Windows the variable changes nothing for an ordinary
 # account. The Hand's own copy is in the tracked .claude\settings.json.
 $script:WorkerEnv = [ordered]@{ CLAUDE_CODE_USE_POWERSHELL_TOOL = '1' }
+
+# ---------------------------------------------------------------------------------------------
+# The project's own MCP servers, approved by name so no worker stops on Claude Code's server picker.
+#
+# A repository with a .mcp.json at its root makes Claude Code ask which of its servers to enable
+# before the session does anything, and an unattended worker sits on that picker. The settings
+# documentation names the key that answers it ahead of time: enabledMcpjsonServers, "Approve
+# specific servers from a project's .mcp.json", honoured from any settings file. Its MCP page adds
+# that an untracked settings.local.json is applied only in a trusted folder, which the worktree is
+# by the time the worker starts - Grant-ClaudeFolderTrust runs before the spawn.
+#
+# EXACTLY THE SERVERS THE FILE DECLARES, read from its mcpServers names, and never
+# enableAllProjectMcpServers: that key approves whatever the file names at any later moment,
+# including a server a commit adds after this grant was written. No .mcp.json writes nothing about
+# project servers at all.
+#
+# AN UNREADABLE FILE APPROVES NOTHING. A .mcp.json that is there and cannot be read as a JSON object
+# with an object of servers is answered as unreadable, by name, and the caller warns and carries on
+# without approving a single server from it - the worker may then stop on the picker, which is the
+# cost of never guessing at an approval. The file is parsed by System.Text.Json, never scanned.
+#
+#   .state    none        there is no .mcp.json
+#             read        it was read; .servers holds every server name it declares, maybe none
+#             unreadable  it is there and could not be read; .detail says why and names it
+#   .path     the .mcp.json looked for
+#   .servers  the declared names, in the file's order - empty for every state but read
+#   .detail   why, for unreadable, and '' otherwise
+#
+# Never throws on the file's content.
+# ---------------------------------------------------------------------------------------------
+function Get-ProjectMcpServers {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $file = Join-Path $Path '.mcp.json'
+    $say  = {
+        param($state, [string[]]$names, $why)
+        [pscustomobject]@{ state = $state; path = $file; servers = [string[]]@($names); detail = $why }
+    }
+    if (-not (Test-Path -LiteralPath $file)) { return & $say 'none' @() '' }
+    if (Test-Path -LiteralPath $file -PathType Container) {
+        return & $say 'unreadable' @() "$file is a directory, not a file"
+    }
+    try { $text = [IO.File]::ReadAllText($file) }
+    catch { return & $say 'unreadable' @() "$file could not be read ($($_.Exception.Message))" }
+    try { $root = [System.Text.Json.Nodes.JsonNode]::Parse($text.TrimStart([char]0xFEFF)) }
+    catch { return & $say 'unreadable' @() "$file is not valid JSON ($($_.Exception.Message))" }
+    if ($root -isnot [System.Text.Json.Nodes.JsonObject]) {
+        return & $say 'unreadable' @() "$file does not hold a JSON object"
+    }
+    # JsonNode parses an object lazily, so a repeated key is met only on first touch - every touch
+    # is inside the try, and that file is unreadable rather than a throw out of here.
+    try {
+        if (-not $root.ContainsKey('mcpServers')) { return & $say 'read' @() '' }
+        $servers = $root['mcpServers']
+        if ($servers -isnot [System.Text.Json.Nodes.JsonObject]) {
+            return & $say 'unreadable' @() "$file has an 'mcpServers' value that is not an object"
+        }
+        $names = @($servers | ForEach-Object { $_.Key })
+    } catch {
+        return & $say 'unreadable' @() "$file could not be read as JSON ($($_.Exception.Message))"
+    }
+    & $say 'read' $names ''
+}
+
+# The names to approve for one directory, with an unreadable file reported by name as a warning
+# rather than a throw: the dispatch carries on, approving nothing from it.
+function Get-ApprovedMcpServerNames {
+    param([Parameter(Mandatory)][string]$Path)
+
+    $mcp = Get-ProjectMcpServers -Path $Path
+    if ($mcp.state -eq 'unreadable') {
+        Write-Warning ("The project's MCP server list was not read: $($mcp.detail). No server from it " +
+                       "was approved, so the worker may stop on Claude Code's server prompt.")
+    }
+    if ($mcp.state -ne 'read') { return , [string[]]@() }
+    , [string[]]@($mcp.servers)
+}
 
 function Set-WorkerWorkspaceSettings {
     [CmdletBinding()]
@@ -87,10 +173,119 @@ function Set-WorkerWorkspaceSettings {
         }
         env         = $script:WorkerEnv
     }
+    $servers = Get-ApprovedMcpServerNames -Path $WorktreePath
+    if ($servers.Count -gt 0) { $settings['enabledMcpjsonServers'] = @($servers) }
 
     $target = Join-Path $claudeDir 'settings.local.json'
+    $record = Get-WorkerSettingsRecordPath -WorktreePath $WorktreePath
+    if ($record.ok) { Assert-WorkerSettingsRecordOwned -Path $record.path }
     $settings | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $target -Encoding utf8
+    if ($record.ok) {
+        $json = [ordered]@{
+            kind   = $script:SettingsRecordKind
+            file   = $script:SettingsRelativePath
+            sha256 = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+        } | ConvertTo-Json
+        [System.IO.File]::WriteAllText($record.path, $json)
+    }
     $target
+}
+
+# ---------------------------------------------------------------------------------------------
+# The record of what dispatch wrote, so cleanup can tell its own edit from the worker's.
+#
+# Where a project tracks .claude/settings.local.json, or neither tracks nor ignores it, the file
+# above reads as an uncommitted change and cleanup would keep every copy for it. So the writer keeps
+# the SHA-256 of the bytes it wrote, and Get-WorkerSettingsState answers whether the file still holds
+# exactly those bytes. Teardown.psm1's header owns what cleanup does with that answer.
+#
+# THE RECORD LIVES IN THE WORKTREE'S OWN ADMINISTRATIVE FOLDER under the repository's .git - never
+# in the working tree, where it would be one more change, and never beside the brief, which cleanup
+# never touches. git removes that folder with the worktree. It is written only for the root of a
+# linked worktree, so a directory that is not one - or sits inside some other repository - gets no
+# record and nothing is written into any .git. Without a record, cleanup keeps a copy whose settings
+# file reads as changed and says so.
+# ---------------------------------------------------------------------------------------------
+
+$script:SettingsRecordLeaf   = 'kingshand-settings-record.json'
+$script:SettingsRecordKind   = 'kingshand-worker-settings'
+$script:SettingsRelativePath = '.claude/settings.local.json'
+
+function Invoke-WorkspaceGit {
+    param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string[]]$Arguments)
+    $PSNativeCommandUseErrorActionPreference = $false
+    $out  = & git -C $Directory @Arguments 2>&1
+    $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    [pscustomobject]@{ ok = ($code -eq 0); text = ((@($out) | ForEach-Object { "$_" }) -join "`n").Trim() }
+}
+
+# Where the record for one worktree lives.
+#
+#   .ok     whether $WorktreePath is the root of a linked worktree and the path could be worked out
+#   .path   the record's path, or ''
+#   .error  why not, or ''
+function Get-WorkerSettingsRecordPath {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$WorktreePath)
+
+    $fail = { param($why) [pscustomobject]@{ ok = $false; path = ''; error = $why } }
+    if (-not (Test-Path -LiteralPath $WorktreePath -PathType Container)) { return & $fail "$WorktreePath is not a folder" }
+    $r = Invoke-WorkspaceGit -Directory $WorktreePath -Arguments @(
+        'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir')
+    if (-not $r.ok) { return & $fail "git could not read $WorktreePath - $($r.text)" }
+    $lines = @($r.text -split "`n" | ForEach-Object { $_.Trim() })
+    if ($lines.Count -ne 3) { return & $fail "git rev-parse in $WorktreePath answered $($lines.Count) lines, not 3" }
+    if (-not (Test-SamePath $lines[0] $WorktreePath)) { return & $fail "$WorktreePath is not the root of a checkout" }
+    if (Test-SamePath $lines[1] $lines[2]) { return & $fail "$WorktreePath is a main checkout, not a linked worktree" }
+    [pscustomobject]@{ ok = $true; path = (Join-Path (ConvertTo-NormalPath $lines[1]) $script:SettingsRecordLeaf); error = '' }
+}
+
+# Refuses to write over a file at the record's path that this module did not write.
+function Assert-WorkerSettingsRecordOwned {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $kind = $null
+    try { $kind = (Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).kind } catch { }
+    if ("$kind" -ne $script:SettingsRecordKind) {
+        throw ("$Path is there and is not a record this module wrote, so it is not overwritten and " +
+               "the worktree's settings file was not written.")
+    }
+}
+
+# Whether a worktree's .claude/settings.local.json is still exactly what dispatch wrote.
+#
+#   .state  as-written - the file holds the bytes the record names
+#           changed    - the record was read and the file differs from it, or is gone
+#           no-record  - there is no record, so nothing says what dispatch wrote
+#           unreadable - the record, or the file, could not be read
+#   .detail why, in words, for every state but as-written
+#
+# Never throws, and never answers as-written on a read that failed.
+function Get-WorkerSettingsState {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$WorktreePath)
+
+    $say = { param($state, $why) [pscustomobject]@{ state = $state; detail = $why } }
+    $where = Get-WorkerSettingsRecordPath -WorktreePath $WorktreePath
+    if (-not $where.ok) { return & $say 'unreadable' "the record's place could not be found - $($where.error)" }
+    if (-not (Test-Path -LiteralPath $where.path)) { return & $say 'no-record' "there is no record at $($where.path)" }
+    try { $rec = Get-Content -LiteralPath $where.path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+    catch { return & $say 'unreadable' "$($where.path) could not be read ($($_.Exception.Message))" }
+    $names = @(if ($rec -is [pscustomobject]) { $rec.PSObject.Properties.Name })
+    foreach ($k in 'kind', 'file', 'sha256') {
+        if ($names -notcontains $k) { return & $say 'unreadable' "$($where.path) has no '$k'" }
+    }
+    if ("$($rec.kind)" -ne $script:SettingsRecordKind -or "$($rec.file)" -ne $script:SettingsRelativePath -or
+        "$($rec.sha256)" -notmatch '^[0-9A-Fa-f]{64}$') {
+        return & $say 'unreadable' "$($where.path) is not a settings record this module wrote"
+    }
+    $file = Join-Path (Join-Path $WorktreePath '.claude') 'settings.local.json'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return & $say 'changed' "$file is gone" }
+    try { $now = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash }
+    catch { return & $say 'unreadable' "$file could not be read ($($_.Exception.Message))" }
+    if ($now -ne "$($rec.sha256)".ToUpperInvariant()) { return & $say 'changed' "$file differs from what dispatch wrote" }
+    & $say 'as-written' ''
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -446,7 +641,7 @@ function Set-HandSettingsEnvValue {
 # ---------------------------------------------------------------------------------------------
 # A worker in the project's OWN checkout, with no worktree: the `fief` skill's warm worker.
 #
-# The grants are the same five, and the difference is whose file they land in. A worktree is a
+# The grants are the same six, and the difference is whose file they land in. A worktree is a
 # fresh checkout kingshand made, so its settings.local.json is kingshand's to write whole. A checkout
 # is the King's, and its settings.local.json may already hold his own `allow` list and anything else
 # he put there. So the file is EDITED rather than written - every key he had survives, the grants
@@ -615,6 +810,30 @@ function New-CheckoutSettingsPlan {
     foreach ($name in $script:WorkerEnv.Keys) {
         if (-not $envBlock.ContainsKey($name)) {
             $envBlock[$name] = [System.Text.Json.Nodes.JsonValue]::Create([string]$script:WorkerEnv[$name])
+        }
+    }
+
+    # The checkout's own MCP servers, appended to any the King already approved, each name once. A
+    # server he rejected stays rejected - Claude Code ranks disabledMcpjsonServers above this key,
+    # and nothing here touches it. No .mcp.json, or one that could not be read, adds no key at all.
+    $servers = Get-ApprovedMcpServerNames -Path $CheckoutPath
+    if ($servers.Count -gt 0) {
+        $approved = $root['enabledMcpjsonServers']
+        if ($null -eq $approved) {
+            $approved = [System.Text.Json.Nodes.JsonArray]::new()
+            $root['enabledMcpjsonServers'] = $approved
+        } elseif ($approved -isnot [System.Text.Json.Nodes.JsonArray]) {
+            throw ("$settingsPath has an 'enabledMcpjsonServers' value that is not a list. " +
+                   "Nothing was changed.")
+        }
+        $known = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        foreach ($n in $approved) {
+            if ($null -ne $n -and $n.GetValueKind() -eq [System.Text.Json.JsonValueKind]::String) {
+                $null = $known.Add($n.GetValue[string]())
+            }
+        }
+        foreach ($s in $servers) {
+            if ($known.Add($s)) { $approved.Add([System.Text.Json.Nodes.JsonNode][System.Text.Json.Nodes.JsonValue]::Create($s)) }
         }
     }
 
@@ -876,7 +1095,12 @@ function Stop-CheckoutWorker {
     $restored = Restore-CheckoutWorkerSettings -RecordPath $RecordPath
 
     # The record was indexed when dispatch wrote it, so its line goes with it. A failure here is
-    # drift the next digest reports, never a reason to call the cleanup failed.
+    # drift the next digest reports, never a reason to call the cleanup failed. Dispatch indexed the
+    # record under the project it resolved, or the root index where it resolved none, and this file
+    # is the worker's own - so its line is dropped wherever it is listed, which a removal asks for
+    # by name with -All.
+    $dataArgs = @{}
+    if ($DataPath) { $dataArgs.DataPath = $DataPath }
     $dropped = @($RecordPath)
     $baseline = Get-CheckoutBaselinePath -BriefDirectory (Split-Path -Parent $RecordPath)
     $baselineRemoved = $false
@@ -887,8 +1111,7 @@ function Stop-CheckoutWorker {
     }
     foreach ($p in $dropped) {
         try {
-            if ($DataPath) { $null = Remove-IndexEntry -Path $p -DataPath $DataPath }
-            else           { $null = Remove-IndexEntry -Path $p }
+            $null = Remove-IndexEntry -Path $p -All @dataArgs
         } catch {
             Write-Warning "The index line for $p could not be dropped ($($_.Exception.Message))."
         }
@@ -903,7 +1126,9 @@ function Stop-CheckoutWorker {
     }
 }
 
-Export-ModuleMember -Function Set-WorkerWorkspaceSettings, Grant-ClaudeFolderTrust,
+Export-ModuleMember -Function Set-WorkerWorkspaceSettings, Get-ProjectMcpServers,
+                              Get-WorkerSettingsRecordPath,
+                              Get-WorkerSettingsState, Grant-ClaudeFolderTrust,
                               Resolve-WorkerClaudeFolderEdit,
                               Get-CheckoutSettingsRecordPath, New-CheckoutSettingsPlan,
                               Set-CheckoutWorkerSettings, Read-CheckoutSettingsRecord,

@@ -373,27 +373,44 @@ function Add-IndexEntry {
 # reads, which is the argument this whole module rests on. `/survey file` writes a dated artefact
 # that is meant to be deleted, and every deletion used to cost one permanent line of noise.
 #
-# -Missing prunes every entry whose file is gone, which is the STALE count itself; -All widens that
-# to every index rather than one. Naming a path whose file is still on disk is refused without
-# -Force, because that trades one half of the drift count for the other: the file stays there and
-# reads as unindexed from the next session on.
+# -Path drops one file's line; -Missing prunes every entry whose file is gone, which is the STALE
+# count itself. Naming a path whose file is still on disk is refused without -Force, because that
+# trades one half of the drift count for the other: the file stays there and reads as unindexed
+# from the next session on.
 #
-# A named PATH searches every index, and -Project narrows nothing here. The path is the key and can
-# appear in exactly one index, so there is nothing to disambiguate - and scoping the search to
-# whichever index -Project resolved to made a miss indistinguishable from a clean index: dropping a
-# project file's entry without naming the project returned `removed = []` with no error, byte for
-# byte what a genuinely absent entry returns, while the stale count stayed exactly where it was.
-# Now an empty `removed` means one thing: no index lists that path.
+# SCOPE, the same for both: no -Project touches the root index only, -Project touches that project's
+# index only, and -All touches every index - the one way to reach them all, asked for by name. A
+# call that names no single scope - -Project with -All, or -Project passed empty - is refused before
+# anything is read. A removal with no -Project once meant "every index", and a cleanup of one
+# duplicate root line took that file's line out of all 18 project indexes, which were restored by
+# hand without their dates or summaries.
+#
+# A named path missing from the one index in scope while another index lists it is refused too,
+# naming the indexes that do: an empty `removed` there would read exactly like a clean index, which
+# is how a project entry dropped without its -Project once left the stale count where it was. So an
+# empty `removed` means one thing: no index lists that path.
 function Remove-IndexEntry {
     [CmdletBinding(DefaultParameterSetName = 'ByPath')]
     param(
         [Parameter(Mandatory, ParameterSetName = 'ByPath')][string]$Path,
         [Parameter(Mandatory, ParameterSetName = 'Missing')][switch]$Missing,
-        [Parameter(ParameterSetName = 'Missing')][switch]$All,
-        [Parameter(ParameterSetName = 'Missing')][string]$Project,
+        [switch]$All,
+        [string]$Project,
         [switch]$Force,
         [string]$DataPath = (Get-DefaultIndexDataPath)
     )
+
+    $projectNamed = $PSBoundParameters.ContainsKey('Project')
+    if ($projectNamed -and [string]::IsNullOrWhiteSpace($Project)) {
+        throw ("-Project was passed empty, so this removal names no index: leave -Project off for " +
+               "the root index, name the project for its index, or pass -All for every index. " +
+               "Nothing was removed.")
+    }
+    if ($projectNamed -and $All) {
+        throw ("-Project and -All name two different scopes - project '$Project''s index, and every " +
+               "index - so this removal cannot tell which one is meant. Pass one of them. Nothing " +
+               "was removed.")
+    }
 
     $byPath = $PSCmdlet.ParameterSetName -eq 'ByPath'
     $wanted = $null
@@ -411,10 +428,29 @@ function Remove-IndexEntry {
     }
 
     # Assigned inside each branch rather than from the `if`, which would unroll the list.
-    if ($byPath -or $All) {
+    if ($All) {
         $targets = Get-AllIndexPaths -DataPath $DataPath
     } else {
         $targets = @(Get-IndexPath -Project $Project -DataPath $DataPath)
+    }
+
+    # Read before anything is written, so a refusal leaves every index as it was.
+    if ($byPath -and -not $All) {
+        $cmp     = Get-PathComparison
+        $inScope = @((Read-IndexFile -IndexPath $targets[0] -DataPath $DataPath) |
+                     Where-Object { $_.path.Equals($wanted, $cmp) })
+        if ($inScope.Count -eq 0) {
+            $elsewhere = @((Get-AllIndexPaths -DataPath $DataPath) | Where-Object {
+                @((Read-IndexFile -IndexPath $_ -DataPath $DataPath) |
+                  Where-Object { $_.path.Equals($wanted, $cmp) }).Count -gt 0
+            })
+            if ($elsewhere.Count) {
+                $scope = if ($projectNamed) { "project '$Project''s index" } else { 'the root index' }
+                throw ("$wanted is not in $scope, but $($elsewhere -join ', ') lists it. Name that " +
+                       "index's project with -Project, or pass -All to drop it from every index. " +
+                       "Nothing was removed.")
+            }
+        }
     }
 
     $removed = [System.Collections.Generic.List[string]]::new()

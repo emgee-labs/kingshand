@@ -476,7 +476,8 @@ function Invoke-KingshandUpdate {
     #
     # -SyncPins, so every dependency moves to the version the new release pins and nobody has to do
     # it by hand. install.ps1 owns what that moves and what it refuses - it never goes past a pin and
-    # never replaces herdr under a running server - and a pin it could not reach exits non-zero,
+    # never replaces herdr under a running server, and stops the review gate's background service
+    # around its own replacement - and a pin it could not reach exits non-zero,
     # which arrives here as installOk false with the reason in installError.
     #
     # $LASTEXITCODE is cleared first because it is global and holds whatever the last native

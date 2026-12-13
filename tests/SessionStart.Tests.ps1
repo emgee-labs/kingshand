@@ -202,6 +202,30 @@ BeforeAll {
         }
         Add-Content -Path $Fixture.Registry -Encoding utf8 -Value @('', $Line, "      path: $Path")
     }
+
+    # A herdr that answers every call with one fixed text and exit code. Whether a worker gets a
+    # line of its own turns on liveness, so a case about the worker list reads it from one of these
+    # rather than from whatever herdr this machine is running.
+    function New-HerdrStandIn {
+        param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Answer, [int]$Exit = 0)
+        Import-Module (Join-Path $PSScriptRoot 'TestExecutable.psm1') -Force
+        $dir = Join-Path $TestDrive "herdr-$Name"
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $file = Join-Path $dir 'answer.txt'
+        Set-Content -LiteralPath $file -Value $Answer -Encoding utf8
+        $null = New-TestExecutable -Path (Join-Path $dir 'herdr') `
+            -Cmd @("type `"$file`"", "exit /b $Exit") -Sh @("cat '$file'", "exit $Exit")
+        $dir
+    }
+
+    function Get-DigestWithHerdr {
+        param([Parameter(Mandatory)]$Fixture, [Parameter(Mandatory)][string]$HerdrDir)
+        $saved = $env:PATH
+        try {
+            $env:PATH = $HerdrDir + [IO.Path]::PathSeparator + $env:PATH
+            Get-Digest $Fixture
+        } finally { $env:PATH = $saved }
+    }
 }
 
 # The digest script imports its modules with -Force in this process, and one case runs a copied
@@ -322,8 +346,22 @@ Describe 'a session with nothing recorded still gets a digest' {
 # so it is live and idle and prints identically to one still working - crew.json's pointer is the
 # only thing that separates them, and dropping it from the line puts the guess back on the surface
 # the field was added to take it off.
+#
+# Both workers are read live from a herdr stand-in on PATH, because that is the case the pointer
+# is for, and because whether a worker recorded as working gets a line at all turns on liveness:
+# read not live, it is counted rather than named. Left to this machine's own herdr, a server that
+# answers and does not know these fixture workers counts them both, and the lines these cases read
+# are never printed.
 Describe 'a worker parked on a decision is not printed as a worker still working' {
     BeforeAll {
+        # One answer to every call: the server is running, both workers are in the agent list, and
+        # each reads `idle` - a parked worker's turn has ended cleanly - with nothing on its screen.
+        $script:HerdrLive = New-HerdrStandIn 'parked' (
+            '{"server":{"running":true,"status":"running","compatible":true},' +
+            '"agents":[{"name":"w-parked","agent_status":"idle"},' +
+            '{"name":"w-running","agent_status":"idle"}],' +
+            '"agent":{"name":"w-parked","agent_status":"idle"},"panes":[],"workspaces":[]}')
+
         $script:Parked = New-Fixture 'parked'
         @{
             workers = @{
@@ -332,12 +370,14 @@ Describe 'a worker parked on a decision is not printed as a worker still working
                 'w-running' = @{ ticket = 'T-1002'; kind = 'ticket'; repo = 'acme-api'; stage = 'implementing' }
             }
         } | ConvertTo-Json -Depth 10 | Set-Content -Path $script:Parked.State -Encoding utf8
-        $script:ParkedText = Get-Digest $script:Parked
+        $script:ParkedText = Get-DigestWithHerdr $script:Parked $script:HerdrLive
     }
 
     It 'names the decision the parked worker stopped on, on its own line' {
         $line = @($script:ParkedText -split "`r?`n" | Where-Object { $_ -match '^\s*- w-parked ' })[0]
-        $line | Should -Not -BeNullOrEmpty -Because 'a recorded worker is always listed'
+        $line | Should -Not -BeNullOrEmpty -Because 'a live worker is always listed'
+        $line.Contains('live/idle') |
+            Should -BeTrue -Because 'liveness comes from the stand-in, never from this machine''s herdr'
         $line.Contains('last parked on decision T-1001-shorter-hero-copy') |
             Should -BeTrue -Because 'the pointer is the only thing that separates it from a worker making progress'
     }
@@ -359,7 +399,7 @@ Describe 'a worker parked on a decision is not printed as a worker still working
     }
 
     It 'still renders without throwing, which is the whole contract of this script' {
-        { Get-Digest $script:Parked } | Should -Not -Throw
+        { Get-DigestWithHerdr $script:Parked $script:HerdrLive } | Should -Not -Throw
     }
 }
 
@@ -386,8 +426,10 @@ Describe 'a reported worker is over, the same as a landed one' {
     It 'does not list the reported worker as live or not finished' {
         @($script:RepText -split "`r?`n" | Where-Object { $_ -match '^\s*- w-reported ' }).Count |
             Should -Be 0
-        @($script:RepText -split "`r?`n" | Where-Object { $_ -match '^\s*- w-ready ' }).Count |
-            Should -Be 1 -Because 'ready still means waiting on the merge'
+        # Named either way: on a full line where it reads live, or by id on the waiting line.
+        @($script:RepText -split "`r?`n" | Where-Object {
+            $_ -match '^\s*- w-ready ' -or $_ -match '^\s*Waiting on you, not read live - .*\bready: w-ready\b'
+        }).Count | Should -Be 1 -Because 'ready still means waiting on the merge'
     }
 
     It 'counts it beside the landed and failed ones' {
@@ -1066,10 +1108,10 @@ Describe 'the digest says which version this installation is' {
 
 # --------------------------------------------------------------------------------------------
 # RE-ARM. A background job belongs to the session that armed it, so a restart takes the usage
-# pulse and every review-surface poll with it. Both failures are silent by construction: a
-# changed-only pulse that has stopped produces the same output as one with nothing to say -
-# nothing - and a surface whose poll is gone looks exactly like a King who has not answered yet.
-# Neither is visible in the fleet, which is why the digest has to carry them.
+# pulse and every review-surface poll with it. Neither failure shows at once: a pulse that has
+# stopped produces the same output as one with nothing to say - nothing - until a quiet hour
+# passes with no still-on line, and a surface whose poll is gone looks exactly like a King who
+# has not answered yet. Neither is visible in the fleet, which is why the digest has to carry them.
 # --------------------------------------------------------------------------------------------
 Describe 'the digest says how to re-arm the usage pulse' {
     BeforeAll { $script:Pulse = Get-Digest (New-Fixture 're-arm-pulse') }
@@ -1096,7 +1138,10 @@ Describe 'the digest says how to re-arm the usage pulse' {
     # who never saw it start cannot tell that from a pulse that never did.
     It 'asks for one line saying the pulse is on' {
         $script:Pulse | Should -Match 'say in one line that it is on'
-        $script:Pulse | Should -Match 'a quiet\s+pulse and a dead one look the same from the outside'
+        $script:Pulse | Should -Match 'plus one still-on line after each quiet hour'
+        $script:Pulse | Should -Match 'for that hour a quiet pulse and a dead one look the same'
+        $script:Pulse | Should -Not -Match 'speaks\s+only when something has changed' `
+            -Because 'the pulse also says a still-on line after each quiet hour'
     }
 
     # R-005, and it is the reason this is a printed command rather than a decision. instructions.md
@@ -1118,8 +1163,7 @@ Describe 'the digest says how to re-arm the usage pulse' {
     # `C:\Users\John Smith\kingshand` is an ordinary place to keep a clone, and unquoted the printed
     # path binds as two arguments - `Import-Module` fails on a positional parameter and names the
     # second half of the path. That error arrives at session open, the pulse is never armed, and
-    # because the pulse is changed-only the silence that follows is exactly what a working one
-    # produces. Driven by running the emitted line rather than by reading it: the block exists to be
+    # the silence that follows is exactly what a working pulse produces for up to an hour. Driven by running the emitted line rather than by reading it: the block exists to be
     # copied and run, so whether it runs is the only thing worth asserting about it.
     It 'emits a command that still runs when the installation root has a space in it' {
         $saved = $env:KINGSHAND_HOME
@@ -1558,7 +1602,7 @@ Describe 'a session worker is printed as one worker with its list of items' {
                                         items = @(@{ id = 'T-1001'; kind = 'ticket' }, @{ id = 'fix-header'; kind = 'adhoc' }) }
                 'acme-web-session' = @{ ticket = 'T-2001'; kind = 'ticket'; repo = 'acme-web'; stage = 'implementing'
                                         session = $true; items = @(@{ label = 'T-2001' }) }
-                'T-3001'           = @{ ticket = 'T-3001'; kind = 'ticket'; repo = 'acme-docs'; stage = 'ready' }
+                'T-3001'           = @{ ticket = 'T-3001'; kind = 'ticket'; repo = 'acme-docs'; stage = 'dispatched' }
             }
         } | ConvertTo-Json -Depth 10 | Set-Content -Path $script:Sess.State -Encoding utf8
         $script:SessText = Get-Digest $script:Sess
@@ -1579,7 +1623,7 @@ Describe 'a session worker is printed as one worker with its list of items' {
     It 'prints an ordinary worker exactly as before' {
         $line = @($script:SessText -split "`r?`n" | Where-Object { $_ -match '^\s*- T-3001 ' })[0]
         # The ticket is said only where it differs from the worker id, which it does not here.
-        $line.Trim() | Should -Be '- T-3001 (acme-docs) stage ready, liveness unknown'
+        $line.Trim() | Should -Be '- T-3001 (acme-docs) stage dispatched, liveness unknown'
     }
 }
 
@@ -1587,16 +1631,26 @@ Describe 'a session worker is printed as one worker with its list of items' {
 # and replaces anything longer with a saved file and a 2,000-character preview that nothing makes the
 # session open - every digest measured between 2026-10-02 and 2026-10-22 was 39.9k to 52.0k
 # characters and every one was cut, and two sessions ran without the King's instructions because of
-# it. The realistic fixture below is this installation's own shape on 2026-10-22, in counts and
-# sizes rather than content: a 4,200-character instructions.md, memory files of 12,400 and 10,000
-# characters, 25 projects, 228 workers of which 163 landed, 26 un-dispatched briefs, 99 ready items,
-# 45 held of which 27 are on a decision of the King's, and a regency in force.
+# it. The realistic fixture below is one installation's shape in counts and sizes rather than
+# content - a 4,600-character instructions.md, memory files of 12,400 and 10,000 characters, 26
+# projects, 26 un-dispatched briefs, 94 ready items and 46 held of which 22 are on a decision of the
+# King's, and a regency in force - and its workers as that installation had them once it was over
+# the limit again: 833 recorded, 217 of them stale, and of the unfinished ones 26 read not live
+# while still recorded as working and 9 not live and waiting on the King. Liveness is read, from a
+# herdr stand-in whose server is stopped, because what the digest may count rather than name turns
+# on a liveness read that ran.
 Describe 'the digest arrives whole, under the harness''s inline limit' {
     BeforeAll {
         $script:Limit = 10000
+        # Room to grow: the realistic fixture must leave a tenth of the limit free, so the next
+        # held decision or the next paragraph of instructions is not what carries it over.
+        $script:Headroom = 9000
+
+        $script:HerdrStopped = New-HerdrStandIn 'realistic' (
+            '{"server":{"running":false,"status":"stopped"},"agents":[],"panes":[],"workspaces":[]}')
 
         function New-RealisticFixture {
-            param([Parameter(Mandatory)][string]$Name, [int]$InstructionsChars = 4200)
+            param([Parameter(Mandatory)][string]$Name, [int]$InstructionsChars = 4600)
             $f = New-Fixture $Name
             $para = 'The King states a standing preference here, in his own words, with its reason. '
             $text = ($para * [Math]::Ceiling($InstructionsChars / $para.Length)).Substring(0, $InstructionsChars)
@@ -1609,22 +1663,29 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
             Set-Content -Path (Join-Path $f.Root 'state\.afk') -Encoding utf8 `
                 -Value @('since: 2026-10-21T18:01:30.4884001Z')
 
-            for ($i = 1; $i -le 25; $i++) {
+            # Seven of the 26 share one posture and one family, as a family of repositories does;
+            # the rest take one of three postures.
+            for ($i = 1; $i -le 26; $i++) {
                 $repo = Join-Path $f.Root "repos\project-$i"
                 New-Item -ItemType Directory -Force -Path $repo | Out-Null
-                $mode = if ($i % 4 -eq 0) { 'no-mistakes +yolo +merge' } else { 'direct-PR' }
+                $mode = if ($i -le 7) { 'direct-PR +family:acme' }
+                        elseif ($i % 4 -eq 0) { 'no-mistakes +yolo +merge' }
+                        elseif ($i % 4 -eq 1) { 'local-only' } else { 'direct-PR' }
                 Add-RegistryEntry $f "- project-$i [$mode] - project number $i (added 2026-01-01)" $repo
             }
 
             $w = @{}
-            $stages = @('dispatched') * 6 + @('implementing') * 8 + @('gating') * 37 + @('ready') * 14 +
-                      @('landed') * 163
+            $old = (Get-Date).ToUniversalTime().AddDays(-30).ToString('o')
+            $new = (Get-Date).ToUniversalTime().AddDays(-1).ToString('o')
+            $stages = @('dispatched') * 26 + @('gating') * 4 + @('ready') * 5 + @('stale') * 217 +
+                      @('landed') * 367 + @('reported') * 210 + @('failed') * 4
             for ($i = 0; $i -lt $stages.Count; $i++) {
                 $id = "worker-task-number-$i"
-                # Unfinished work sits in 11 of the 25 projects, as it did here; landed work in all.
-                $spread = if ($stages[$i] -eq 'landed') { 25 } else { 11 }
+                # Unfinished work sits in 11 of the 26 projects; finished work in all of them.
+                $spread = if ($i -lt 35) { 11 } else { 26 }
+                $stage  = if ($stages[$i] -eq 'stale') { 'dispatched' } else { $stages[$i] }
                 $w[$id] = @{ ticket = $id; kind = 'adhoc'; repo = "project-$(($i % $spread) + 1)"
-                             stage = $stages[$i] }
+                             stage = $stage; dispatched_at = $(if ($stages[$i] -eq 'stale') { $old } else { $new }) }
                 if ($i % 3 -eq 0) { $w[$id].waiting_on = "$id-a-decision-it-parked-on" }
                 New-Item -ItemType Directory -Force -Path (Join-Path $f.Data $id) | Out-Null
                 Set-Content -LiteralPath (Join-Path $f.Data "$id\report.md") -Value 'findings' -Encoding utf8
@@ -1638,27 +1699,98 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
         }
 
         function New-RealisticQueue {
-            $lines = @('count: 99', 'ready[99]{id,state,kind,repo,title}:')
-            for ($i = 0; $i -lt 99; $i++) {
-                $lines += "  ready-item-number-$i,queued,task,project-$(($i % 25) + 1),A queued piece of work number $i"
+            $lines = @('count: 94', 'ready[94]{id,state,kind,repo,title}:')
+            for ($i = 0; $i -lt 94; $i++) {
+                $lines += "  ready-item-number-$i,queued,task,project-$(($i % 26) + 1),A queued piece of work number $i"
             }
-            $lines += 'held[45]{id,state,kind,repo,title,hold_reason,hold_kind,hold_until}:'
-            for ($i = 0; $i -lt 45; $i++) {
-                $kind = if ($i -lt 27) { 'captain' } else { 'future' }
-                $lines += "  held-decision-number-$i,queued,task,project-$(($i % 11) + 1),A held item,Held for a reason,$kind,`"-`""
+            $lines += 'held[46]{id,state,kind,repo,title,hold_reason,hold_kind,hold_until}:'
+            for ($i = 0; $i -lt 46; $i++) {
+                $kind = if ($i -lt 22) { 'captain' } else { 'future' }
+                # Ids as long as the ones a real queue holds, which run to about thirty characters.
+                $lines += "  held-decision-on-project-thing-$i,queued,task,project-$(($i % 11) + 1),A held item,Held for a reason,$kind,`"-`""
             }
             $lines
         }
 
+        function Get-RealisticDigest {
+            param([Parameter(Mandatory)]$Fixture, [switch]$OwnProcess)
+            $saved = $env:PATH
+            try {
+                $env:PATH = $script:HerdrStopped + [IO.Path]::PathSeparator + $env:PATH
+                Get-Digest $Fixture -QueueToon (New-RealisticQueue) -OwnProcess:$OwnProcess
+            } finally { $env:PATH = $saved }
+        }
+
+        $script:SavedHome = $env:KINGSHAND_HOME
+        Remove-Item Env:\KINGSHAND_HOME -ErrorAction SilentlyContinue
         $script:Real     = New-RealisticFixture 'realistic'
-        $script:RealText = Get-Digest $script:Real -QueueToon (New-RealisticQueue)
+        $script:RealText = Get-RealisticDigest $script:Real
+    }
+    AfterAll {
+        if ($null -ne $script:SavedHome) { $env:KINGSHAND_HOME = $script:SavedHome }
     }
 
-    It 'stays under the limit at this installation''s own size' {
-        $script:RealText.Length | Should -BeLessOrEqual $script:Limit -Because (
-            "the harness cuts anything over $($script:Limit) characters to a preview; this was " +
+    It 'stays under the limit at this installation''s own size, with a tenth of it to spare' {
+        $script:RealText.Length | Should -BeLessOrEqual $script:Headroom -Because (
+            "the harness cuts anything over $($script:Limit) characters to a preview, and the " +
+            "digest is held to $($script:Headroom) so it has room to grow; this was " +
             "$($script:RealText.Length)")
         $script:RealText.Contains('OVER THE INLINE LIMIT') | Should -BeFalse
+    }
+
+    # The cap on the full worker lines used to cut the workers waiting on the King first, because
+    # the ones read not live but still recorded as working filled it.
+    It 'names every worker waiting on the King and counts the ones recorded as working' {
+        $waiting = @(26..34 | ForEach-Object { "worker-task-number-$_" })
+        foreach ($id in $waiting) {
+            $script:RealText | Should -Match "[:,] $([regex]::Escape($id))(,|;|`r?`n|$)" -Because "$id waits on the King"
+        }
+        $line = @($script:RealText -split "`r?`n" | Where-Object { $_.StartsWith('  Waiting on you, not read live - ') })
+        $line.Count | Should -Be 1
+        $line[0].Contains('gating: worker-task-number-26, worker-task-number-27') | Should -BeTrue
+        $script:RealText.Contains('  Not live but recorded as working: 26 - `rally` reconciles them.') |
+            Should -BeTrue
+        $script:RealText.Contains('worker-task-number-0,') | Should -BeFalse -Because 'not live and not waiting is a count'
+        $script:RealText | Should -Not -Match '(?m)^\s*- worker-task-number-0 '
+    }
+
+    # Crew.psm1: a paused worker waits on a relaunch, not on the King, so it must not be named as
+    # waiting on him, and it is not recorded as working either, so it keeps its own line.
+    It 'gives a paused worker read not live its own line rather than naming it as waiting on the King' {
+        $f = New-RealisticFixture 'realistic-paused'
+        $crew = Get-Content -LiteralPath $f.State -Raw | ConvertFrom-Json
+        $crew.workers.'worker-task-number-26'.stage = 'paused'
+        $crew | ConvertTo-Json -Depth 10 | Set-Content -Path $f.State -Encoding utf8
+        $text = Get-RealisticDigest $f
+        $text | Should -Match '(?m)^\s*- worker-task-number-26 .*stage paused, not live'
+        $line = @($text -split "`r?`n" | Where-Object { $_.StartsWith('  Waiting on you, not read live - ') })
+        $line.Count | Should -Be 1
+        $line[0] | Should -Not -Match 'paused|worker-task-number-26(,|;|$)'
+        $line[0].Contains('gating: worker-task-number-27, worker-task-number-28') | Should -BeTrue
+    }
+
+    # The cap on the full lines once cut every worker waiting on the King when liveness could not be
+    # read, because the 26 recorded as working and the 217 stale ones then all kept full lines.
+    It 'names every worker waiting on the King when liveness cannot be read' {
+        $brokenDir = New-HerdrStandIn 'realistic-broken' 'something herdr would never print' -Exit 3
+        $f = New-RealisticFixture 'realistic-liveness-unknown'
+        $saved = $env:PATH
+        try {
+            $env:PATH = $brokenDir + [IO.Path]::PathSeparator + $env:PATH
+            $text = Get-Digest $f -QueueToon (New-RealisticQueue)
+        } finally { $env:PATH = $saved }
+        $text.Contains('STALE-WORKERS: unreadable (liveness unknown)') | Should -BeTrue
+        $line = @($text -split "`r?`n" | Where-Object { $_.StartsWith('  Waiting on you, not read live - ') })
+        $line.Count | Should -Be 1
+        foreach ($id in @(26..34 | ForEach-Object { "worker-task-number-$_" })) {
+            $line[0] | Should -Match "[:,] $([regex]::Escape($id))(,|;|$)" -Because "$id waits on the King"
+        }
+        $text.Contains('Not live but recorded as working') | Should -BeFalse -Because 'an unknown read counts nobody away'
+    }
+
+    It 'shares one line between projects whose posture is the same' {
+        $script:RealText.Contains('- project-1, project-2, project-3, project-4, project-5, project-6, ' +
+                                  'project-7 [direct-PR] yolo off +family:acme') | Should -BeTrue
     }
 
     It 'prints instructions.md whole, and before anything else in the digest' {
@@ -1701,7 +1833,7 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
         try {
             $env:KINGSHAND_HOME = $f.Root
             $script:DigestScript = Join-Path $f.Root 'bin' 'Get-SessionStart.ps1'
-            $text = Get-Digest $f -QueueToon (New-RealisticQueue) -OwnProcess
+            $text = Get-RealisticDigest $f -OwnProcess
         } finally {
             $script:DigestScript = $savedScript
             if ($null -eq $savedHome) { Remove-Item Env:\KINGSHAND_HOME -ErrorAction SilentlyContinue }
@@ -1752,22 +1884,23 @@ Describe 'the digest arrives whole, under the harness''s inline limit' {
     }
 
     It 'names every hold on a decision of the King''s, by id, and counts the rest' {
-        $script:RealText.Contains('99 ready, 45 held, 27 of them on a decision of yours') | Should -BeTrue
-        $ids = (0..26 | ForEach-Object { "held-decision-number-$_" }) -join ', '
+        $script:RealText.Contains('94 ready, 46 held, 22 of them on a decision of yours') | Should -BeTrue
+        $ids = (0..21 | ForEach-Object { "held-decision-on-project-thing-$_" }) -join ', '
         $script:RealText.Contains("Waiting on your decision: $ids") | Should -BeTrue
-        $script:RealText.Contains('held-decision-number-27') | Should -BeFalse -Because 'not a decision of his'
+        $script:RealText.Contains('held-decision-on-project-thing-22') | Should -BeFalse -Because 'not a decision of his'
         $script:RealText.Contains('ready-item-number-0') | Should -BeFalse -Because 'ready work is a count'
     }
 
-    It 'lists live and unfinished workers up to its cap and counts the rest' {
-        $script:RealText.Contains('Workers: 228 recorded - 65 live or not finished, 163 landed') |
-            Should -BeTrue
-        $script:RealText.Contains('... and 57 more') | Should -BeTrue
+    It 'counts every worker that is neither live nor waiting on the King' {
+        $script:RealText.Contains('Workers: 833 recorded - 35 live or not finished, 217 stale, 367 landed, ' +
+                                  '210 reported and 4 failed') | Should -BeTrue
+        $script:RealText | Should -Not -Match '(?m)^\s*\.\.\. and \d+ more$' -Because (
+            'no worker line is cut by the cap when none is live')
     }
 
     It 'says so on its first line when what cannot give still carries it over the limit' {
         $f = New-RealisticFixture 'over-limit' -InstructionsChars 12000
-        $text = Get-Digest $f -QueueToon (New-RealisticQueue)
+        $text = Get-RealisticDigest $f
         $text.Length | Should -BeGreaterThan $script:Limit
         @($text -split "`r?`n")[1] | Should -BeLike 'OVER THE INLINE LIMIT*Read the saved file in full*'
         $text.Contains('----- END instructions.md -----') | Should -BeTrue -Because 'it is never cut'
@@ -2071,5 +2204,95 @@ Describe 'the leftovers line' {
     It 'counts no leftover copies where no project has any' {
         $f = New-Fixture 'leftovers-none'
         (Get-Digest $f) | Should -Not -Match '([1-9]\d*|unreadable) leftover copies|leftover copies unreadable'
+    }
+}
+
+# Stale worker records - Crew.psm1's header owns the rule - are counted on their own line and leave
+# the live-or-not-finished list. herdr is a stand-in on PATH here, so liveness is decided by the
+# case rather than by whatever this machine is running.
+Describe 'stale worker records get a line of their own' {
+    BeforeAll {
+        function New-StaleFixture {
+            param([Parameter(Mandatory)][string]$Name)
+            $f = New-Fixture $Name
+            $old = (Get-Date).ToUniversalTime().AddDays(-30).ToString('o')
+            $new = (Get-Date).ToUniversalTime().AddDays(-1).ToString('o')
+            $w = @{
+                'gone-and-old'   = @{ ticket = 'gone-and-old'; kind = 'adhoc'; repo = 'acme-web'; stage = 'dispatched'
+                                      dispatched_at = $old; worktree = (Join-Path $f.Root 'no-such-copy') }
+                'parked-and-old' = @{ ticket = 'parked-and-old'; kind = 'adhoc'; repo = 'acme-web'; stage = 'ready'
+                                      dispatched_at = $old; worktree = (Join-Path $f.Root 'no-such-copy')
+                                      waiting_on = 'acme-a-decision' }
+                'still-recent'   = @{ ticket = 'still-recent'; kind = 'adhoc'; repo = 'acme-web'; stage = 'gating'
+                                      dispatched_at = $new; worktree = (Join-Path $f.Root 'no-such-copy') }
+                'long-landed'    = @{ ticket = 'long-landed'; kind = 'adhoc'; repo = 'acme-web'; stage = 'landed'
+                                      dispatched_at = $old }
+            }
+            @{ workers = $w } | ConvertTo-Json -Depth 10 | Set-Content -Path $f.State -Encoding utf8
+            $f
+        }
+
+        $script:Stopped = New-HerdrStandIn 'stopped' '{"server":{"running":false,"status":"stopped"}}'
+        $script:Broken  = New-HerdrStandIn 'broken' 'something herdr would never print' -Exit 3
+    }
+
+    It 'counts stale records on their own line, by class, and takes them out of the list' {
+        $text = Get-DigestWithHerdr (New-StaleFixture 'stale-readable') $script:Stopped
+        $text.Contains('Workers: 4 recorded - 1 live or not finished, 2 stale, 1 landed') | Should -BeTrue
+        $text.Contains('STALE-WORKERS: 2 not live and over a week old - 1 auto, 1 ask. ' +
+                       'Get-CrewStale lists them, Move-CrewToArchive moves one.') | Should -BeTrue
+        $text | Should -Match '(?m)^  Waiting on you, not read live - gating: still-recent$'
+        $text.Contains('- gone-and-old') | Should -BeFalse -Because 'a stale record is counted, not named'
+        $text.Contains('- parked-and-old') | Should -BeFalse
+        $text | Should -Not -Match '(?m)^\s*STALE: ' -Because 'the index line keeps its own name'
+    }
+
+    It 'prints no stale line where nothing is stale' {
+        $f = New-Fixture 'stale-none'
+        $new = (Get-Date).ToUniversalTime().AddDays(-1).ToString('o')
+        @{ workers = @{ 'fresh' = @{ ticket = 'fresh'; kind = 'adhoc'; repo = 'acme-web'; stage = 'gating'; dispatched_at = $new } } } |
+            ConvertTo-Json -Depth 10 | Set-Content -Path $f.State -Encoding utf8
+        $text = Get-DigestWithHerdr $f $script:Stopped
+        $text.Contains('STALE-WORKERS') | Should -BeFalse
+        $text | Should -Match '(?m)^  Waiting on you, not read live - gating: fresh$'
+    }
+
+    It 'says the stale count is unreadable and sets nothing aside when liveness cannot be read' {
+        $text = Get-DigestWithHerdr (New-StaleFixture 'stale-unknown') $script:Broken
+        $text.Contains('STALE-WORKERS: unreadable (liveness unknown) - none set aside; Get-CrewStale says why.') | Should -BeTrue
+        $text.Contains('- gone-and-old') | Should -BeTrue -Because 'an unknown read hides nobody'
+        $text | Should -Match '(?m)^  Waiting on you, not read live - .*ready: parked-and-old' -Because 'an unknown read hides nobody'
+        $text.Contains(' stale, ') | Should -BeFalse
+        $text.Contains('STALE-COPIES') | Should -BeFalse -Because 'one failure is said once'
+    }
+
+    It 'says the stale copies are unreadable when only they could not be read' {
+        $f = New-StaleFixture 'stale-copies-unreadable'
+        Set-Content -LiteralPath (Join-Path (Split-Path $f.State) 'crew-archive.json') -Value '{"x":1}' -Encoding utf8
+        $text = Get-DigestWithHerdr $f $script:Stopped
+        $line = @($text -split "`r?`n" | Where-Object {
+            $_ -like '  STALE-COPIES: unreadable - the stale records could not be read: The file at *' })
+        $line.Count | Should -Be 1
+        $line[0].Length | Should -BeLessOrEqual 160 -Because 'the full reason is the function''s to give, not the digest''s'
+        $text.Contains('STALE-WORKERS: 2 not live') | Should -BeTrue
+    }
+
+    It 'counts the copies stale records still hold, on a line of their own' {
+        $f = New-Fixture 'stale-copies'
+        $repo = Join-Path $f.Root 'acme-web'
+        $null = & git init -q -b main $repo 2>&1
+        $null = & git -C $repo -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init 2>&1
+        $copy = Join-Path $repo '.claude\worktrees\old-copy'
+        $null = & git -C $repo worktree add -q -b worktree-old-copy $copy main 2>&1
+        Add-RegistryEntry -Fixture $f -Line '- acme-web [local-only] - a project' -Path $repo
+        $old = (Get-Date).ToUniversalTime().AddDays(-30).ToString('o')
+        @{ workers = @{ 'old-copy' = @{ ticket = 'old-copy'; kind = 'adhoc'; repo = 'acme-web'; stage = 'ready'
+                                        dispatched_at = $old; worktree = $copy } } } |
+            ConvertTo-Json -Depth 10 | Set-Content -Path $f.State -Encoding utf8
+
+        $text = Get-DigestWithHerdr $f $script:Stopped
+        $text.Contains('STALE-COPIES: 1 held by stale records, never swept. Get-WorkerLeftovers -MeasureSize sizes them.') |
+            Should -BeTrue
+        Test-Path -LiteralPath $copy | Should -BeTrue
     }
 }

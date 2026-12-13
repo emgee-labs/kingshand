@@ -45,8 +45,8 @@ $snap = & $env:KINGSHAND_HOME\bin\Get-SurveySnapshot.ps1
 
 That script is the single bounded, deterministic fleet-state source for this skill. It reads the
 registry, crew.json joined with live agent state, each worker's `report.md`, and every
-`data\<id>\` holding a `brief.md` with no crew.json entry. Its header owns its exact fields and
-bounds.
+`data\<id>\` holding a `brief.md` with no crew.json or archive entry. Its header owns its exact
+fields and bounds.
 
 - Do not create or consult a second fleet-state reader, ad-hoc registry parse, ad-hoc herdr call,
   or hand-rolled scan of `data\` or `state\`.

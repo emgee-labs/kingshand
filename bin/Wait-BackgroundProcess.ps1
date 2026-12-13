@@ -36,8 +36,19 @@
 
     1. Every log line written since the last check is matched against the failure patterns. A match
        is `failed`, with that line.
-    2. The process, where -ProcessId was given. Gone is `failed`, with its exit code where it could
-       be read and the log's last lines. Not running when the wait began is `failed` too.
+    2. The process, where -ProcessId was given. Gone is decided only after the log is read once
+       more, so a line written just before the exit is not missed:
+         - a failure line in it is `failed`, with that line;
+         - exit code 0 with every ready condition holding - the pattern seen, the port answering -
+           is `ready`, because a short job that printed its ready line and exited cleanly between
+           two checks succeeded;
+         - an exit code that could not be read, with every ready condition holding, is
+           `unreadable`, never `ready` on the ready line alone;
+         - anything else is `failed`, with the exit code where it could be read and the log's last
+           lines. A non-zero exit is `failed` whether or not a ready line came first: a server
+           that printed ready and then crashed has failed.
+       Not running when the wait began is decided the same way. Its exit code can never be read,
+       so it is `unreadable` where the ready conditions hold and `failed` where they do not.
     3. The log could not be read. Three checks in a row is `unreadable` - never `ready`, whatever
        the port says, because a log nobody can read may be holding the crash. One or two in a row
        are tolerated, so a process given a moment to create its log is not failed for it.
@@ -71,7 +82,8 @@
     .line             the same one line
     .reason           what settled it: 'port', 'pattern' or 'port-and-pattern' for ready;
                       'failure-pattern', 'process-exited' or 'process-not-running' for failed;
-                      'limit' for timed-out; 'log-unreadable' for unreadable; the refusal for
+                      'limit' for timed-out; 'log-unreadable' or 'exit-code-unreadable' for
+                      unreadable; the refusal for
                       not-armed; 'threw' for wait-failed
     .evidence         the log line that matched, or the log's last lines, or the read error
     .exitCode         the process's exit code, or $null where there is none or it could not be read
@@ -304,19 +316,21 @@ try {
         ($all | ForEach-Object { ConvertTo-OneLine $_ }) -join ' | '
     }
 
-    # ---- The process ---------------------------------------------------------------------------
-    $proc = $null
-    if ($ProcessId -gt 0) {
-        try {
-            $proc = [System.Diagnostics.Process]::GetProcessById($ProcessId)
-            # Holding the handle from now is what lets the exit code be read after it exits.
-            try { $null = $proc.Handle } catch { }
-        } catch {
-            $null = Read-LogLines
-            $checks = 1
-            Exit-Wait (New-WaitResult -Outcome 'failed' -Reason 'process-not-running' -Say (
-                "process $ProcessId was not running when the wait began, so it has already " +
-                "exited or never started. Last log lines: $(Get-LogTail)") -Evidence (Get-LogTail))
+    # Matches log lines against the failure patterns, ending the wait as `failed` on the first
+    # match, and notes the ready pattern where it is seen.
+    function Search-LogLines {
+        param([AllowEmptyCollection()][string[]]$Lines)
+        foreach ($l in $Lines) {
+            foreach ($f in $failures) {
+                if ($f.IsMatch($l)) {
+                    $hit = ConvertTo-OneLine $l
+                    Exit-Wait (New-WaitResult -Outcome 'failed' -Reason 'failure-pattern' `
+                        -Evidence $hit -Say (
+                            "the log has a line matching the failure pattern '$f' after " +
+                            "$([int]$started.Elapsed.TotalSeconds) s: $hit"))
+                }
+            }
+            if ($null -ne $ready -and $ready.IsMatch($l)) { $script:readySeen = $true }
         }
     }
 
@@ -336,6 +350,75 @@ try {
         $false
     }
 
+    # The one decision on a process that is gone, whether it went during the wait or before it
+    # began. The log is read once more first, because a short job can write its ready line and
+    # exit between two checks; deciding on the exit before that read is how a clean finish was once
+    # reported as a failure. Ends the wait every time.
+    function Resolve-ProcessGone {
+        param(
+            $Code,
+            [Parameter(Mandatory)][ValidateSet('process-exited', 'process-not-running')]
+            [string]$Reason
+        )
+        $more = Read-LogLines
+        $logRead = $null -ne $more
+        if ($logRead) { Search-LogLines $more }
+        $secs = [int]$started.Elapsed.TotalSeconds
+        $tail = if ($logRead) { Get-LogTail }
+                else { "the log could not be read: $script:lastError" }
+        $gone = if ($Reason -eq 'process-exited') { "process $ProcessId exited" }
+                else { "process $ProcessId was not running when the wait began" }
+
+        # Every ready condition given, read now: the pattern in anything the log ever said, and
+        # the port answering. A log that could not be read holds none of them.
+        $readyHolds = $false
+        if ($logRead) {
+            $patternUp = if ($null -ne $ready) { $script:readySeen } else { $true }
+            $portUp = if ($patternUp -and $Port -gt 0) { Test-PortAnswers } else { $patternUp }
+            $readyHolds = $patternUp -and $portUp
+        }
+
+        if ($readyHolds -and $null -ne $Code -and $Code -eq 0) {
+            # Not $reason: variable names ignore case, and that would be the -Reason parameter.
+            $readyBy = if ($Port -gt 0 -and $null -ne $ready) { 'port-and-pattern' }
+                       elseif ($Port -gt 0) { 'port' } else { 'pattern' }
+            $what = switch ($readyBy) {
+                'port'    { "port $Port answered" }
+                'pattern' { "the log matched the ready pattern '$ReadyPattern'" }
+                default   { "port $Port answered and the log matched '$ReadyPattern'" }
+            }
+            Exit-Wait (New-WaitResult -Outcome 'ready' -Reason $readyBy -ExitCode 0 -Evidence $tail `
+                -Say ("$what and $gone with exit code 0, after $secs s ($script:checks check(s))."))
+        }
+        if ($readyHolds -and $null -eq $Code) {
+            Exit-Wait (New-WaitResult -Outcome 'unreadable' -Reason 'exit-code-unreadable' `
+                -Evidence $tail -Say (
+                    "$gone and its exit code could not be read, after $secs s. The ready " +
+                    'conditions held, but without the exit code that is not ready - whether it ' +
+                    "finished cleanly or crashed is unknown. Last log lines: $tail"))
+        }
+        $codeSay = if ($null -ne $Code) { "with exit code $Code" }
+                   else { 'with an exit code that could not be read' }
+        Exit-Wait (New-WaitResult -Outcome 'failed' -Reason $Reason -ExitCode $Code -Evidence $tail `
+            -Say "$gone $codeSay after $secs s. Last log lines: $tail")
+    }
+
+    # ---- The process ---------------------------------------------------------------------------
+    $proc = $null
+    if ($ProcessId -gt 0) {
+        $missing = $false
+        try {
+            $proc = [System.Diagnostics.Process]::GetProcessById($ProcessId)
+            # Holding the handle from now is what lets the exit code be read after it exits.
+            try { $null = $proc.Handle } catch { }
+        } catch { $missing = $true }
+        if ($missing) {
+            $checks = 1
+            # Gone before the wait could hold its handle, so its exit code can never be read.
+            Resolve-ProcessGone -Code $null -Reason 'process-not-running'
+        }
+    }
+
     # ---- The checks ----------------------------------------------------------------------------
     $deadline = [TimeSpan]::FromSeconds($TimeoutSeconds)
     $portUp = $false
@@ -347,18 +430,7 @@ try {
         $lines = Read-LogLines
         if ($null -ne $lines) {
             $unreadable = 0
-            foreach ($l in $lines) {
-                foreach ($f in $failures) {
-                    if ($f.IsMatch($l)) {
-                        $hit = ConvertTo-OneLine $l
-                        Exit-Wait (New-WaitResult -Outcome 'failed' -Reason 'failure-pattern' `
-                            -Evidence $hit -Say (
-                                "the log has a line matching the failure pattern '$f' after " +
-                                "$([int]$started.Elapsed.TotalSeconds) s: $hit"))
-                    }
-                }
-                if ($null -ne $ready -and $ready.IsMatch($l)) { $readySeen = $true }
-            }
+            Search-LogLines $lines
         } else {
             $unreadable++
         }
@@ -374,13 +446,7 @@ try {
             if ($gone) {
                 $code = $null
                 try { $code = $proc.ExitCode } catch { $code = $null }
-                $codeSay = if ($null -ne $code) { "with exit code $code" }
-                           else { 'with an exit code that could not be read' }
-                $tail = if ($null -ne $lines) { Get-LogTail } else { "the log could not be read: $lastError" }
-                Exit-Wait (New-WaitResult -Outcome 'failed' -Reason 'process-exited' -ExitCode $code `
-                    -Evidence $tail -Say (
-                        "process $ProcessId exited $codeSay after " +
-                        "$([int]$started.Elapsed.TotalSeconds) s. Last log lines: $tail"))
+                Resolve-ProcessGone -Code $code -Reason 'process-exited'
             }
         }
 

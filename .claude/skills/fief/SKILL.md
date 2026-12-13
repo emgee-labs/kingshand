@@ -133,8 +133,8 @@ shape.
 **Each later fix reaches the same worker as a prompt, never as a new dispatch.** Add its id to
 the record first, with `Add-CrewItem`, and save - so the list on disk is the branch's truth before
 the worker touches anything. A fix with no ticket gets a short slug of its own and kind `adhoc`.
-Then send the fix with `Send-HerdrPrompt`, wait for `working`, and re-arm the watch, as Step 4
-requires of any prompt you send yourself [rule:muster/arm-watch]. The King asking for a fix is his
+Then send the fix with `Watch.ps1 steer`, which sends it and re-arms the watch in one call
+[rule:muster/steer-and-watch]. The King asking for a fix is his
 word for that fix; where sending it would add scope he did not state, that is a Step 3 question
 [rule:muster/dispatch-gate] in one line first.
 

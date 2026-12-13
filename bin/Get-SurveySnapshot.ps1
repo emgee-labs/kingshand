@@ -52,12 +52,21 @@
   An empty registry and an absent crew.json are states, not errors: nothing can be dispatched
   until /annex runs, and nothing is dispatched until `muster` dispatches it.
 
+  `.crew.workers[].archived` is $false on every row from crew.json. Records moved to the archive as
+  stale - Crew.psm1's header owns that - are rows only with -IncludeArchive, with `archived` $true,
+  and always read not live with no agent state, never taking liveness from a worker sharing the id.
+  The archive's tickets are always read for one thing, though: a brief whose worker was archived was
+  dispatched, so it must never come back as an un-dispatched brief. An archive that cannot be read
+  is a diagnostic, and the un-dispatched list may then over-report.
+
 .PARAMETER RegistryPath
   data\projects.md - the project registry.
 .PARAMETER DataPath
   the data\ directory holding data\<id>\brief.md and data\<id>\report.md.
 .PARAMETER StatePath
   state\crew.json - worker intent.
+.PARAMETER IncludeArchive
+  list the archived records as worker rows too. Off, they are not listed.
 .EXAMPLE
   $snap = & $env:KINGSHAND_HOME\bin\Get-SurveySnapshot.ps1
 #>
@@ -65,7 +74,8 @@
 param(
     [string]$RegistryPath,
     [string]$DataPath,
-    [string]$StatePath
+    [string]$StatePath,
+    [switch]$IncludeArchive
 )
 
 Set-StrictMode -Version Latest
@@ -158,6 +168,25 @@ try {
     Add-Fault 'crew.json' $_.Exception.Message
 }
 
+# The archive - see the header. Its ids and tickets always join the dispatched set; its records
+# become rows only when asked.
+$archiveState = $null
+if ($crewReadable) {
+    try {
+        $archiveState = Import-CrewArchive -ArchivePath (Get-CrewArchivePath -StatePath $StatePath)
+        foreach ($aid in @($archiveState.workers.Keys)) {
+            $crewTickets += [string]$archiveState.workers[$aid]['id']
+            $t = $archiveState.workers[$aid]['ticket']
+            if ($t) { $crewTickets += [string]$t }
+            # Every id an archived session worker carried, as for one in crew.json above.
+            try { foreach ($it in (Get-CrewItems -State $archiveState -WorkerId $aid)) { $crewTickets += [string]$it.id } } catch { }
+        }
+    } catch {
+        Add-Fault 'archive' $_.Exception.Message
+        $archiveState = $null
+    }
+}
+
 # --------------------------------------------------------------------------------
 # 1. Registry - every registered project, its standing posture, and whether its
 #    recorded path is still on disk.
@@ -219,7 +248,13 @@ if ($registryPresent) {
 #    which owns the join, the one `herdr agent list` call, and the screen-corrected state.
 # --------------------------------------------------------------------------------
 $workers = @()
-if ($crewReadable -and $crewIds.Count -gt 0) {
+# Each record to list, with whether it came from the archive.
+$listed = @(@($crewIds | Sort-Object) | ForEach-Object { , @($_, $crewState, $false) })
+$withArchive = $IncludeArchive -and $null -ne $archiveState
+if ($withArchive) {
+    $listed += @(@($archiveState.workers.Keys | Sort-Object) | ForEach-Object { , @($_, $archiveState, $true) })
+}
+if ($crewReadable -and $listed.Count -gt 0) {
     $rows = $null
     try {
         $statusScript = Join-Path $PSScriptRoot 'Get-CrewStatus.ps1'
@@ -234,22 +269,25 @@ if ($crewReadable -and $crewIds.Count -gt 0) {
         $rows = $null
     }
 
-    foreach ($id in @($crewIds | Sort-Object)) {
+    foreach ($entry in $listed) {
+        $key = $entry[0]; $from = $entry[1]; $archived = $entry[2]
         $w = $null
-        try { $w = $crewState.workers[$id] } catch { $w = $null }
+        try { $w = $from.workers[$key] } catch { $w = $null }
+        $id = if ($archived) { Get-Field $w 'id' } else { $key }
 
         $row = $null
-        if ($null -ne $rows) {
+        if (-not $archived -and $null -ne $rows) {
             $row = @($rows | Where-Object { (Get-Field $_ 'id') -eq $id }) | Select-Object -First 1
         }
 
         # $null is unknown liveness, never dead. Only a join that actually ran can say dead.
         $live = $null
-        if ($null -ne $row) { $live = ((Get-Field $row 'live') -eq 'True') }
+        if ($archived) { $live = $false }
+        elseif ($null -ne $row) { $live = ((Get-Field $row 'live') -eq 'True') }
 
         # What rides this worker's branch - see Crew.psm1's Get-CrewItems, which owns both shapes.
         $items = @(); $itemsError = ''
-        try { $items = @(foreach ($it in (Get-CrewItems -State $crewState -WorkerId $id)) { $it.id }) }
+        try { $items = @(foreach ($it in (Get-CrewItems -State $from -WorkerId $key)) { $it.id }) }
         catch { $itemsError = $_.Exception.Message }
 
         $reportPath = Join-Path $DataPath (Join-Path $id 'report.md')
@@ -280,6 +318,7 @@ if ($crewReadable -and $crewIds.Count -gt 0) {
             itemsError  = $itemsError
             branch      = (Get-Field $w 'branch')
             checkout    = ((Get-Field $w 'checkout') -eq 'True')
+            archived    = $archived
         }
     }
 }
