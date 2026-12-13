@@ -162,6 +162,8 @@ asked for; `survey` is a curated answer to "what needs me" that only the user ev
 - `state\usage-gate.json` - the usage reader's record across processes: the hold on a window read
   at 90 percent, and the last few readings. Written only by `bin\Usage.psm1`, which refuses any
   file there that is not its own record.
+- `state\chronicle-guard.json` - the chronicle guard's off switch, line and crossings; its header
+  owns the record [rule:claude/chronicle-guard].
 - `data\projects.md` - the project registry: standing delivery posture per project. Maintained
   via `/annex` or by hand.
 - `data\done-<project>.md` - one project's standing definition of done, one `-` bullet per

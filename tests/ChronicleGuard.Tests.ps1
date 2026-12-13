@@ -143,8 +143,8 @@ Describe 'the chronicle guard asks once the context crosses its line' {
         Set-Transcript $root @((New-Usage 180000)) | Out-Null
         Invoke-Guard $root | Out-Null
         $saved = Get-Content -LiteralPath (Get-StatePath $root) -Raw | ConvertFrom-Json -AsHashtable
-        @($saved.Keys) | Should -Be @('crossing')
-        $saved.crossing.session | Should -Be 'session-1'
+        @($saved.Keys) | Should -Be @('crossings')
+        $saved.crossings.Contains('session-1') | Should -BeTrue
     }
 
     It 'keeps the King''s own settings when it records a crossing' {
@@ -188,11 +188,41 @@ Describe 'the chronicle guard re-arms' {
         (Invoke-Guard $root).Out | Should -BeNullOrEmpty
     }
 
-    It 're-arms for a new session' {
-        $root = New-GuardRoot 'rearm-session'
+    It 'asks a session it has not asked yet' {
+        $root = New-GuardRoot 'new-session'
         Set-Transcript $root @((New-Usage 180000)) | Out-Null
         (Invoke-Guard $root -Session 'one').Block.decision | Should -Be 'block'
         (Invoke-Guard $root -Session 'two').Block.decision | Should -Be 'block'
+    }
+
+    # Two sessions open in the same checkout must not re-arm each other at every turn end.
+    It 'asks each of two concurrent sessions once, however they interleave' {
+        $root = New-GuardRoot 'two-sessions'
+        Set-Transcript $root @((New-Usage 180000)) | Out-Null
+        (Invoke-Guard $root -Session 'one').Block.decision | Should -Be 'block'
+        (Invoke-Guard $root -Session 'two').Block.decision | Should -Be 'block'
+        (Invoke-Guard $root -Session 'one').Out | Should -BeNullOrEmpty
+        (Invoke-Guard $root -Session 'two').Out | Should -BeNullOrEmpty
+        (Invoke-Guard $root -Session 'one').Out | Should -BeNullOrEmpty
+    }
+
+    It 'keeps only the newest sixteen sessions' {
+        $root = New-GuardRoot 'many-sessions'
+        $old = [ordered]@{}
+        foreach ($i in 1..16) { $old["s$i"] = @{ boundary = $null } }
+        Set-State $root (@{ crossings = $old } | ConvertTo-Json -Depth 4)
+        Set-Transcript $root @((New-Usage 180000)) | Out-Null
+        (Invoke-Guard $root -Session 'newest').Block.decision | Should -Be 'block'
+        $saved = Get-Content -LiteralPath (Get-StatePath $root) -Raw | ConvertFrom-Json -AsHashtable
+        $saved.crossings.Count | Should -Be 16
+        $saved.crossings.Contains('s1') | Should -BeFalse
+        $saved.crossings.Contains('newest') | Should -BeTrue
+    }
+
+    It 'tells a worker in the same checkout not to run it' {
+        $root = New-GuardRoot 'worker-note'
+        Set-Transcript $root @((New-Usage 180000)) | Out-Null
+        (Invoke-Guard $root).Block.reason | Should -Match 'worker the Hand dispatched'
     }
 }
 
@@ -203,8 +233,8 @@ Describe 'a chronicle run consumes the crossing' {
         (Invoke-Guard $root).Out | Should -BeNullOrEmpty
         Set-Transcript $root @((New-Usage 100000), (New-Usage 180000), (New-SkillCall), (New-Usage 182000), (New-Usage 190000)) | Out-Null
         (Invoke-Guard $root).Out | Should -BeNullOrEmpty -Because 'the crossing was recorded as handled'
-        (Get-Content -LiteralPath (Get-StatePath $root) -Raw | ConvertFrom-Json).crossing.session |
-            Should -Be 'session-1'
+        (Get-Content -LiteralPath (Get-StatePath $root) -Raw | ConvertFrom-Json -AsHashtable).crossings.Contains('session-1') |
+            Should -BeTrue
     }
 
     It 'counts chronicle typed as a command' {
@@ -283,7 +313,8 @@ Describe 'every failure exits without blocking and says why' {
         @{ Case = 'enabled as a string';     Text = '{"enabled": "off"}';            Why = 'enabled that is not true or false' }
         @{ Case = 'a zero threshold';        Text = '{"threshold": 0}';              Why = 'threshold that is not a whole number' }
         @{ Case = 'a fractional threshold';  Text = '{"threshold": 1.5}';            Why = 'threshold that is not a whole number' }
-        @{ Case = 'a malformed crossing';    Text = '{"crossing": {"session": 1}}';  Why = 'crossing that is not this guard''s record' }
+        @{ Case = 'crossings as a list';     Text = '{"crossings": [1]}';            Why = 'crossings that are not this guard''s record' }
+        @{ Case = 'a malformed crossing';    Text = '{"crossings": {"s": {"boundary": 1}}}'; Why = 'crossings that are not this guard''s record' }
     ) {
         $root = New-GuardRoot "bad-$($Case -replace '\W', '-')"
         Set-State $root $Text

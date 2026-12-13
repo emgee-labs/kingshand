@@ -2960,10 +2960,10 @@ Describe 'survey Charted Next reads the real queue' {
 }
 
 Describe 'chronicle keeps the description that is its only trigger' {
-    # Nothing runs chronicle. There is no timer and no scheduled pass, and the one hook only asks -
-    # it fires because the Hand reads this description in the skill listing every turn and
-    # recognises the situation in it. Delete the situation from the description and the skill still loads on /chronicle and
-    # otherwise never runs again, silently. That is why the trigger clause is pinned verbatim
+    # Nothing runs chronicle. There is no timer and no scheduled pass, and the one Stop hook only
+    # asks the Hand for it. The skill fires because the Hand reads this description in the skill
+    # listing every turn and recognises the situation in it. Delete the situation from the
+    # description and the skill still loads on /chronicle and otherwise never runs again, silently. That is why the trigger clause is pinned verbatim
     # rather than checked for a keyword.
     BeforeAll {
         $script:ChronicleFm   = Get-Frontmatter $script:ChronicleMd

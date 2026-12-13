@@ -7,7 +7,8 @@
 # This runs at every turn end. Once the session's context is at or over a token line, it blocks
 # that one turn end and asks the Hand to run chronicle and then carry on - once per crossing.
 #
-# WHERE IT SPEAKS. Only in the Hand's own checkout. `.claude\settings.json` is tracked, so this
+# WHERE IT SPEAKS. Only in the Hand's own checkout. A `fief` worker runs in that same checkout
+# and cannot be told apart from the Hand here, so the request itself tells a worker to ignore it. `.claude\settings.json` is tracked, so this
 # hook is in every worker's copy of the repository and in the review gate's checkout too, and
 # none of those may ever see a block. It stays silent unless CLAUDE_PROJECT_DIR names the same
 # place as this installation's root (`Test-SamePath` in Paths.psm1), and also wherever that place
@@ -19,7 +20,8 @@
 #
 #   enabled    false turns the guard off. The Hand writes it only on the King's word.
 #   threshold  the token line, a whole number above zero. Default $DefaultThreshold below.
-#   crossing   written by this script alone: { session, boundary } once it has asked, or null.
+#   crossings  written by this script alone: one entry per session it has asked, keyed by the
+#              session id, each { boundary }. Only the $MaxSessions newest sessions are kept.
 #
 # A file that is there but is not that record - not JSON, not an object, a key it does not know,
 # a value of the wrong type - is unreadable, and the guard does nothing at all: no block and no
@@ -31,9 +33,11 @@
 # context size: input plus cache-creation plus cache-read tokens. A line that will not decode makes
 # the whole tail unreadable, and the guard does nothing.
 #
-# ONCE PER CROSSING. Having asked, it records the crossing and stays quiet until it re-arms, which
-# happens when the newest reading drops below two-thirds of the line, when the transcript shows a
-# compaction boundary newer than the one recorded with the crossing, or when the session changes.
+# ONCE PER CROSSING, PER SESSION. Having asked, it records the crossing against that session and
+# stays quiet in it until it re-arms, which happens when the newest reading drops below two-thirds
+# of the line, or when the transcript shows a compaction boundary newer than the one recorded with
+# the crossing. A session it has not asked starts armed. Crossings are kept per session so two
+# sessions open in the same checkout never re-arm each other.
 # The compaction re-arm is there because on this machine a compacted Hand session can come back at
 # more than two-thirds of the line, and would otherwise never be asked again in that session.
 # It deliberately does NOT read the payload's `stop_hook_active`: the recorded crossing is what
@@ -61,6 +65,7 @@ Set-StrictMode -Version Latest
 $DefaultThreshold = 175000
 $TailBytes        = 4MB
 $StateFileName    = 'chronicle-guard.json'
+$MaxSessions      = 16
 $CommandToken     = '<command-name>/chronicle</command-name>'
 $PayloadGiven     = $PSBoundParameters.ContainsKey('Payload')
 
@@ -82,7 +87,7 @@ function Get-Prop {
 function Read-GuardState {
     param([string]$Path)
 
-    $state = [ordered]@{ enabled = $true; threshold = $DefaultThreshold; crossing = $null }
+    $state = [ordered]@{ enabled = $true; threshold = $DefaultThreshold; crossings = [ordered]@{} }
     if (-not (Test-Path -LiteralPath $Path)) { return @{ ok = $true; state = $state; set = @() } }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         return @{ ok = $false; why = "$Path is not a file" }
@@ -97,7 +102,7 @@ function Read-GuardState {
         return @{ ok = $false; why = "$Path does not hold a JSON object" }
     }
     foreach ($key in $doc.Keys) {
-        if ($key -notin 'enabled', 'threshold', 'crossing') {
+        if ($key -notin 'enabled', 'threshold', 'crossings') {
             return @{ ok = $false; why = "$Path carries a key this guard does not own: $key" }
         }
     }
@@ -115,15 +120,21 @@ function Read-GuardState {
         }
         $state.threshold = [long]$t
     }
-    if ($doc.Contains('crossing') -and $null -ne $doc['crossing']) {
-        $c = $doc['crossing']
-        if ($c -isnot [System.Collections.IDictionary] -or $c['session'] -isnot [string] -or
-            ($null -ne $c['boundary'] -and $c['boundary'] -isnot [string])) {
-            return @{ ok = $false; why = "$Path has a crossing that is not this guard's record" }
+    if ($doc.Contains('crossings')) {
+        $all = $doc['crossings']
+        if ($all -isnot [System.Collections.IDictionary]) {
+            return @{ ok = $false; why = "$Path has crossings that are not this guard's record" }
         }
-        $state.crossing = [ordered]@{ session = $c['session']; boundary = $c['boundary'] }
+        foreach ($id in $all.Keys) {
+            $c = $all[$id]
+            if ($c -isnot [System.Collections.IDictionary] -or
+                ($null -ne $c['boundary'] -and $c['boundary'] -isnot [string])) {
+                return @{ ok = $false; why = "$Path has crossings that are not this guard's record" }
+            }
+            $state.crossings[$id] = [ordered]@{ boundary = $c['boundary'] }
+        }
     }
-    @{ ok = $true; state = $state; set = @($doc.Keys | Where-Object { $_ -ne 'crossing' }) }
+    @{ ok = $true; state = $state; set = @($doc.Keys | Where-Object { $_ -ne 'crossings' }) }
 }
 
 # Written whole to a temp file beside it and moved over it, so a killed process never leaves a
@@ -133,7 +144,7 @@ function Save-GuardState {
     param([string]$Path, $State, [string[]]$Set)
     $record = [ordered]@{}
     foreach ($k in $Set) { $record[$k] = $State[$k] }
-    $record['crossing'] = $State['crossing']
+    $record['crossings'] = $State['crossings']
     $dir = Split-Path -Path $Path -Parent
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
         New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null
@@ -255,23 +266,23 @@ function Invoke-Guard {
         Write-GuardNote 'the transcript tail holds no context reading'; return
     }
 
-    # Re-arm first, so a crossing in a new session or after a compaction is judged afresh.
-    $crossing = $state.crossing
+    # Re-arm first, so a crossing after a compaction is judged afresh.
+    $before   = $state.crossings | ConvertTo-Json -Compress -Depth 4
+    $crossing = $state.crossings[$session]
     if ($null -ne $crossing) {
-        $rearm = ($crossing.session -ne $session) -or
-                 ($tokens * 3 -lt $line * 2) -or
+        $rearm = ($tokens * 3 -lt $line * 2) -or
                  ($null -ne $boundary -and $boundary -ne $crossing.boundary)
-        if ($rearm) { $crossing = $null }
+        if ($rearm) { $crossing = $null; $state.crossings.Remove($session) }
     }
 
     $ask = $false
     if ($null -eq $crossing -and $tokens -ge $line) {
-        $crossing = [ordered]@{ session = $session; boundary = $boundary }
+        $state.crossings[$session] = [ordered]@{ boundary = $boundary }
+        while ($state.crossings.Count -gt $MaxSessions) { $state.crossings.RemoveAt(0) }
         $ask = -not $ranSinceUnder
     }
 
-    if (($state.crossing | ConvertTo-Json -Compress) -ne ($crossing | ConvertTo-Json -Compress)) {
-        $state.crossing = $crossing
+    if ($before -ne ($state.crossings | ConvertTo-Json -Compress -Depth 4)) {
         try { Save-GuardState $statePath $state $read.set }
         catch { Write-GuardNote "the state file $statePath could not be written"; return }
     }
@@ -279,7 +290,9 @@ function Invoke-Guard {
     if ($ask) {
         $reason = "This session's context is at $tokens tokens, over the chronicle line of $line. " +
                   'Run the chronicle skill now, so what this session learned is on disk before ' +
-                  'the context compacts, then carry on with what you were doing.'
+                  'the context compacts, then carry on with what you were doing. If you are a ' +
+                  'worker the Hand dispatched rather than the Hand itself, do not run it - ' +
+                  'carry on with your brief.'
         [ordered]@{ decision = 'block'; reason = $reason } | ConvertTo-Json -Compress
     }
 }
