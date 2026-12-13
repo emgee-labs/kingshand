@@ -483,7 +483,7 @@ Describe 'the archive is read only when asked' {
                 Set-Content -Path $archive -Value $ArchiveText -Encoding utf8
             } else {
                 @{ kind = 'kingshand-crew-archive'; workers = @{
-                    'T-0900' = @{ ticket = 'T-0900'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'
+                    'T-0900@2026-01-01T00:00:00Z' = @{ id = 'T-0900'; ticket = 'T-0900'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'
                                   archived_at = '2026-01-01T00:00:00Z'; archive_reason = 'copy gone' } } } |
                     ConvertTo-Json -Depth 8 | Set-Content -Path $archive -Encoding utf8
             }

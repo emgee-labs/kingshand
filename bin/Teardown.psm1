@@ -948,11 +948,10 @@ function Get-WorkerLeftovers {
                 if (-not $s.checkout -and $s.worktree) { $stalePaths[(ConvertTo-TeardownPath $s.worktree)] = $s.id }
             }
             $archive = Import-CrewArchive -ArchivePath (Get-CrewArchivePath -StatePath $StatePath)
-            foreach ($aid in $archive.workers.Keys) {
-                $a = $archive.workers[$aid]
+            foreach ($a in $archive.workers.Values) {
                 if ((Get-TeardownField $a 'checkout') -eq $true) { continue }
                 $wt = "$(Get-TeardownField $a 'worktree')"
-                if ($wt) { $k = ConvertTo-TeardownPath $wt; if (-not $stalePaths.ContainsKey($k)) { $stalePaths[$k] = $aid } }
+                if ($wt) { $k = ConvertTo-TeardownPath $wt; if (-not $stalePaths.ContainsKey($k)) { $stalePaths[$k] = "$(Get-TeardownField $a 'id')" } }
             }
             foreach ($wid in $state.workers.Keys) {
                 $w = $state.workers[$wid]

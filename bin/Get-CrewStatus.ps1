@@ -91,8 +91,9 @@ if ($sources.Count -gt 0) {
 # The rows come back as one list under statute's collection-return rule, so a caller assigns them.
 $rows = [System.Collections.Generic.List[object]]::new()
 foreach ($src in $sources) {
-    $id = $src[0]; $from = $src[1]; $archived = $src[2]
-    $w = $from.workers[$id]
+    $key = $src[0]; $from = $src[1]; $archived = $src[2]
+    $w = $from.workers[$key]
+    $id = if ($archived) { "$($w['id'])" } else { $key }
 
     # An id with no letter in it cannot name a herdr agent at all, so normalisation refuses. That
     # is a worker herdr can never have known - it reads as not live, and it must not take the rest
@@ -126,7 +127,7 @@ foreach ($src in $sources) {
     # Get-CrewItems owns both record shapes and refuses a list it cannot read; that refusal is
     # carried on the row rather than taking down the status of every other worker.
     $items = @(); $itemsError = ''
-    try { $items = @(foreach ($it in (Get-CrewItems -State $from -WorkerId $id)) { $it.id }) }
+    try { $items = @(foreach ($it in (Get-CrewItems -State $from -WorkerId $key)) { $it.id }) }
     catch { $itemsError = $_.Exception.Message }
 
     $rows.Add([PSCustomObject]@{

@@ -84,10 +84,12 @@ Set-StrictMode -Version Latest
 #
 # NOTHING MOVES ON ITS OWN. The digest only counts them; the Hand runs the move. A record is moved,
 # never deleted: the archive is written first and crew.json second, so a move that stops half way
-# leaves the record in both files rather than in neither. Move-CrewToArchive refuses an id the
-# archive already holds, an id herdr reads as live, any id while liveness cannot be read, an id
-# Get-CrewStale does not list, and an archive file that is not one this module wrote. No copy on
-# disk is touched by any of it.
+# leaves the record in both files rather than in neither. Archive entries are keyed by id plus
+# archive time and carry their own `id`, so a reused id archives alongside the old one, and
+# "already archived" means the same id and the same dispatch time. Move-CrewToArchive refuses a
+# record the archive already holds, an id herdr reads as live, any id while liveness cannot be
+# read, an id Get-CrewStale does not list, and an archive file that is not one this module wrote.
+# No copy on disk is touched by any of it.
 
 $script:ValidStages = @('dispatched', 'implementing', 'gating', 'ready', 'landed', 'failed', 'paused',
                         'reported')
@@ -461,8 +463,8 @@ function Get-CrewArchivePath {
     Join-Path (Split-Path -Parent $StatePath) $script:ArchiveLeaf
 }
 
-# The archive as a hashtable - `kind` and `workers`, each archived record carrying `archived_at` and
-# `archive_reason` beside its own fields. An absent file is an empty archive, which is the ordinary
+# The archive as a hashtable - `kind` and `workers`, each archived record keyed by `<id>@<archived_at>`
+# and carrying `id`, `archived_at` and `archive_reason` beside its own fields. An absent file is an empty archive, which is the ordinary
 # state before anything has been moved. A file that is there and is not this module's own - it will
 # not parse, or it carries no archive marker - throws naming why, because it is never read as empty
 # and never written over.
@@ -485,6 +487,13 @@ function Import-CrewArchive {
         -not $raw.ContainsKey('workers') -or -not ($raw.workers -is [hashtable])) {
         throw ("The file at $ArchivePath is not a crew archive this module wrote - it carries no " +
                "'$($script:ArchiveKind)' marker - so it is neither read nor written over.")
+    }
+    foreach ($key in $raw.workers.Keys) {
+        $e = $raw.workers[$key]
+        if (-not ($e -is [System.Collections.IDictionary]) -or -not $e.Contains('id') -or -not "$($e['id'])".Trim()) {
+            throw ("The archive at $ArchivePath holds an entry under '$key' that is not a record carrying " +
+                   "its own id, so the archive is neither read nor written over.")
+        }
     }
     $raw
 }
@@ -633,7 +642,7 @@ function Write-CrewJsonFile {
 # Moves one record out of crew.json into the archive, with -Reason and the time it moved. The
 # header owns when, and every refusal throws naming its cause with both files left as they were.
 #
-#   .id .archivedAt .reason .archivePath
+#   .id .archivedAt .reason .archivePath .key
 function Move-CrewToArchive {
     [CmdletBinding()]
     param(
@@ -658,12 +667,19 @@ function Move-CrewToArchive {
     }
 
     $archive = Import-CrewArchive -ArchivePath $ArchivePath
-    if ($archive.workers.ContainsKey($WorkerId)) {
-        throw ("Worker '$WorkerId' is already in the archive at $ArchivePath, so nothing was moved. " +
-               "If crew.json still holds it too, an earlier move stopped after writing the archive.")
-    }
     $state = Import-CrewState -Path $StatePath
     if (-not $state.workers.ContainsKey($WorkerId)) { throw "Worker '$WorkerId' is not in $StatePath, so there is nothing to move." }
+    $dispatchedAt = Get-CrewDispatchedAt -Record $state.workers[$WorkerId]
+    if ($null -ne $dispatchedAt) {
+        foreach ($e in $archive.workers.Values) {
+            if ("$($e['id'])" -cne $WorkerId) { continue }
+            $eAt = Get-CrewDispatchedAt -Record $e
+            if ($null -ne $eAt -and $eAt -eq $dispatchedAt) {
+                throw ("Worker '$WorkerId' dispatched at $($dispatchedAt.ToString('o')) is already in the archive at " +
+                       "$ArchivePath - an earlier move stopped after writing the archive. Nothing was moved.")
+            }
+        }
+    }
 
     if ($null -eq $Liveness) { $Liveness = Get-HerdrLiveness }
     $live = Get-CrewLiveNames -Liveness $Liveness -Action "worker '$WorkerId' was not moved"
@@ -677,16 +693,21 @@ function Move-CrewToArchive {
     }
 
     $at  = (Get-Date).ToUniversalTime().ToString('o')
+    $key = "$WorkerId@$at"
+    if ($archive.workers.ContainsKey($key)) {
+        throw "The archive at $ArchivePath already holds an entry under '$key', so nothing was moved."
+    }
     $rec = $state.workers[$WorkerId]
+    $rec.id             = $WorkerId
     $rec.archived_at    = $at
     $rec.archive_reason = $Reason.Trim()
-    $archive.workers[$WorkerId] = $rec
+    $archive.workers[$key] = $rec
     # The archive first: a move that stops here leaves the record in both files, never in neither.
     Write-CrewJsonFile -Value $archive -Path $ArchivePath
     $state.workers.Remove($WorkerId)
     Write-CrewJsonFile -Value $state -Path $StatePath
 
-    [pscustomobject]@{ id = $WorkerId; archivedAt = $at; reason = $Reason.Trim(); archivePath = $ArchivePath }
+    [pscustomobject]@{ id = $WorkerId; archivedAt = $at; reason = $Reason.Trim(); archivePath = $ArchivePath; key = $key }
 }
 
 Export-ModuleMember -Function New-CrewState, Add-CrewWorker, Set-CrewStage, Test-CrewStageOver, Set-CrewWaitingOn,

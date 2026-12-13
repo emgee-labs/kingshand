@@ -468,7 +468,7 @@ Describe 'the archive in the snapshot' {
                 Set-Content -Path $archive -Value $ArchiveText -Encoding utf8
             } else {
                 @{ kind = 'kingshand-crew-archive'; workers = @{
-                    'old-one' = @{ ticket = 'T-0900'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'
+                    'old-one@2026-01-01T00:00:00Z' = @{ id = 'old-one'; ticket = 'T-0900'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'
                                    archived_at = '2026-01-01T00:00:00Z'; archive_reason = 'copy gone' } } } |
                     ConvertTo-Json -Depth 8 | Set-Content -Path $archive -Encoding utf8
             }
@@ -497,11 +497,29 @@ Describe 'the archive in the snapshot' {
         $f = New-ArchivedFixture 'archive-session'
         $archive = Join-Path (Split-Path $f.State) 'crew-archive.json'
         @{ kind = 'kingshand-crew-archive'; workers = @{
-            'acme-session' = @{ ticket = 'T-0901'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'; session = $true
+            'acme-session@2026-01-01T00:00:00Z' = @{ id = 'acme-session'; ticket = 'T-0901'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'; session = $true
                                 items = @(@{ id = 'T-0901'; kind = 'ticket' }, @{ id = 'T-0902'; kind = 'ticket' }) } } } |
             ConvertTo-Json -Depth 8 | Set-Content -Path $archive -Encoding utf8
         New-WorkDirectory -Fixture $f -Id 'T-0902' -WithBrief | Out-Null
         @((Get-Snapshot $f).data.undispatched.id) | Should -Not -Contain 'T-0902'
+    }
+
+    It 'lists both entries of an id archived twice, and neither brief as un-dispatched' {
+        $f = New-ArchivedFixture 'archive-twice'
+        $archive = Join-Path (Split-Path $f.State) 'crew-archive.json'
+        @{ kind = 'kingshand-crew-archive'; workers = @{
+            'T-1001@2026-01-01T00:00:00Z' = @{ id = 'T-1001'; ticket = 'T-1001'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'
+                                              archived_at = '2026-01-01T00:00:00Z'; archive_reason = 'first' }
+            'T-1001@2026-02-01T00:00:00Z' = @{ id = 'T-1001'; ticket = 'T-1001'; kind = 'ticket'; repo = 'acme-web'; stage = 'dispatched'
+                                              archived_at = '2026-02-01T00:00:00Z'; archive_reason = 'second' } } } |
+            ConvertTo-Json -Depth 8 | Set-Content -Path $archive -Encoding utf8
+        New-WorkDirectory -Fixture $f -Id 'T-1001' -WithBrief | Out-Null
+        $s = & $script:SnapshotScript -RegistryPath $f.Registry -DataPath $f.Data -StatePath $f.State -IncludeArchive
+        $rows = @($s.crew.workers | Where-Object id -eq 'T-1001')
+        $rows.Count | Should -Be 2
+        @($rows | ForEach-Object stage | Sort-Object) | Should -Be @('dispatched', 'ready')
+        @($rows | Where-Object { -not $_.archived }).Count | Should -Be 0
+        @($s.data.undispatched.id) | Should -Not -Contain 'T-1001'
     }
 
     It 'says an archive it cannot read is unreadable, and still returns the rest' {

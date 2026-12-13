@@ -174,7 +174,7 @@ if ($crewReadable) {
     try {
         $archiveState = Import-CrewArchive -ArchivePath (Get-CrewArchivePath -StatePath $StatePath)
         foreach ($aid in @($archiveState.workers.Keys)) {
-            $crewTickets += $aid
+            $crewTickets += [string]$archiveState.workers[$aid]['id']
             $t = $archiveState.workers[$aid]['ticket']
             if ($t) { $crewTickets += [string]$t }
             # Every id an archived session worker carried, as for one in crew.json above.
@@ -269,9 +269,10 @@ if ($crewReadable -and $listed.Count -gt 0) {
     }
 
     foreach ($entry in $listed) {
-        $id = $entry[0]; $from = $entry[1]; $archived = $entry[2]
+        $key = $entry[0]; $from = $entry[1]; $archived = $entry[2]
         $w = $null
-        try { $w = $from.workers[$id] } catch { $w = $null }
+        try { $w = $from.workers[$key] } catch { $w = $null }
+        $id = if ($archived) { Get-Field $w 'id' } else { $key }
 
         $row = $null
         if ($null -ne $rows) {
@@ -286,7 +287,7 @@ if ($crewReadable -and $listed.Count -gt 0) {
 
         # What rides this worker's branch - see Crew.psm1's Get-CrewItems, which owns both shapes.
         $items = @(); $itemsError = ''
-        try { $items = @(foreach ($it in (Get-CrewItems -State $from -WorkerId $id)) { $it.id }) }
+        try { $items = @(foreach ($it in (Get-CrewItems -State $from -WorkerId $key)) { $it.id }) }
         catch { $itemsError = $_.Exception.Message }
 
         $reportPath = Join-Path $DataPath (Join-Path $id 'report.md')

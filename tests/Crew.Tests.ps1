@@ -657,7 +657,7 @@ Describe 'Get-CrewStale and Move-CrewToArchive' {
             $r = Move-CrewToArchive -WorkerId 'old' -Reason 'copy gone' -Liveness (New-Liveness)
             $r.archivePath | Should -Be $f.Archive
             Get-CrewArchivePath | Should -Be $f.Archive
-            (Import-CrewArchive).workers.ContainsKey('old') | Should -BeTrue
+            @((Import-CrewArchive).workers.Values | Where-Object { $_.id -eq 'old' }).Count | Should -Be 1
         } finally {
             if ($null -eq $saved) { Remove-Item Env:\KINGSHAND_HOME -ErrorAction SilentlyContinue } else { $env:KINGSHAND_HOME = $saved }
         }
@@ -680,15 +680,19 @@ Describe 'Get-CrewStale and Move-CrewToArchive' {
             $r = Move-CrewToArchive -WorkerId 'old' -Reason 'cleanup recorded' -StatePath $f.State -Liveness (New-Liveness)
             $r.id | Should -Be 'old'
             $r.archivePath | Should -Be $f.Archive
+            $r.key | Should -Be "old@$($r.archivedAt)"
 
             $live = Import-CrewState -Path $f.State
             $live.workers.ContainsKey('old')   | Should -BeFalse
             $live.workers.ContainsKey('other') | Should -BeTrue
             $a = Import-CrewArchive -ArchivePath $f.Archive
-            $a.workers['old'].archive_reason | Should -Be 'cleanup recorded'
-            $a.workers['old'].ticket         | Should -Be 'old' -Because 'the record moves whole'
+            @($a.workers.Keys) | Should -Be @("old@$($r.archivedAt)")
+            $e = @($a.workers.Values | Where-Object { $_.id -eq 'old' })
+            $e.Count | Should -Be 1
+            $e[0].archive_reason | Should -Be 'cleanup recorded'
+            $e[0].ticket         | Should -Be 'old' -Because 'the record moves whole'
             # ConvertFrom-Json reads an ISO stamp back as a DateTime, so the read-back is that type.
-            $a.workers['old'].archived_at | Should -BeOfType [datetime]
+            $e[0].archived_at | Should -BeOfType [datetime]
             $r.archivedAt | Should -Match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d'
         }
 
@@ -697,22 +701,53 @@ Describe 'Get-CrewStale and Move-CrewToArchive' {
             $f = New-CrewFile $w
             $null = Move-CrewToArchive -WorkerId 'one' -Reason 'r1' -StatePath $f.State -Liveness (New-Liveness)
             $null = Move-CrewToArchive -WorkerId 'two' -Reason 'r2' -StatePath $f.State -Liveness (New-Liveness)
-            @((Import-CrewArchive -ArchivePath $f.Archive).workers.Keys | Sort-Object) | Should -Be @('one', 'two')
+            @((Import-CrewArchive -ArchivePath $f.Archive).workers.Values | ForEach-Object { $_.id } | Sort-Object) |
+                Should -Be @('one', 'two')
             (Import-CrewState -Path $f.State).workers.Count | Should -Be 0
         }
 
-        It 'refuses an id already archived, and changes neither file' {
-            $w = @{}; Add-Record $w 'old'
+        It 'refuses the same record already in the archive, and changes neither file' {
+            $at = (Get-Date).ToUniversalTime().AddDays(-30).ToString('o')
+            $w = @{}; Add-Record $w 'old' -DispatchedAt $at
             $f = New-CrewFile $w
             $null = Move-CrewToArchive -WorkerId 'old' -Reason 'first' -StatePath $f.State -Liveness (New-Liveness)
-            # The same id back in crew.json - a move that stopped after writing the archive.
-            Copy-Item -LiteralPath $f.State -Destination "$($f.State).bak"
-            $w2 = @{}; Add-Record $w2 'old'
+            # The same record back in crew.json - a move that stopped after writing the archive.
+            $w2 = @{}; Add-Record $w2 'old' -DispatchedAt $at
             @{ workers = $w2 } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $f.State -Encoding utf8
             $stateBefore   = Get-Content -LiteralPath $f.State -Raw
             $archiveBefore = Get-Content -LiteralPath $f.Archive -Raw
             { Move-CrewToArchive -WorkerId 'old' -Reason 'second' -StatePath $f.State -Liveness (New-Liveness) } |
-                Should -Throw '*already in the archive*'
+                Should -Throw '*already in the archive*earlier move stopped*'
+            Get-Content -LiteralPath $f.State -Raw   | Should -Be $stateBefore
+            Get-Content -LiteralPath $f.Archive -Raw | Should -Be $archiveBefore
+        }
+
+        It 'archives a re-dispatched id alongside its earlier entry' {
+            $w = @{}; Add-Record $w 'T-1001' -Days 40
+            $f = New-CrewFile $w
+            $first = Move-CrewToArchive -WorkerId 'T-1001' -Reason 'first' -StatePath $f.State -Liveness (New-Liveness)
+            # The ticket picked back up and abandoned again: a new record under the same id.
+            $w2 = @{}; Add-Record $w2 'T-1001' -Days 20
+            @{ workers = $w2 } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $f.State -Encoding utf8
+            $second = Move-CrewToArchive -WorkerId 'T-1001' -Reason 'second' -StatePath $f.State -Liveness (New-Liveness)
+            $second.key | Should -Not -Be $first.key
+            $a = Import-CrewArchive -ArchivePath $f.Archive
+            $e = @($a.workers.Values | Where-Object { $_.id -eq 'T-1001' })
+            $e.Count | Should -Be 2
+            @($e | ForEach-Object { $_.archive_reason } | Sort-Object) | Should -Be @('first', 'second')
+            (Import-CrewState -Path $f.State).workers.ContainsKey('T-1001') | Should -BeFalse
+        }
+
+        It 'refuses an archive entry with no id, and changes nothing' {
+            $w = @{}; Add-Record $w 'old'
+            $f = New-CrewFile $w
+            @{ kind = 'kingshand-crew-archive'; workers = @{ 'gone@2026-01-01T00:00:00.0000000Z' = @{ ticket = 'gone' } } } |
+                ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $f.Archive -Encoding utf8
+            $stateBefore   = Get-Content -LiteralPath $f.State -Raw
+            $archiveBefore = Get-Content -LiteralPath $f.Archive -Raw
+            { Import-CrewArchive -ArchivePath $f.Archive } | Should -Throw "*'gone@2026-01-01T00:00:00.0000000Z'*own id*"
+            { Move-CrewToArchive -WorkerId 'old' -Reason 'r' -StatePath $f.State -Liveness (New-Liveness) } |
+                Should -Throw '*own id*'
             Get-Content -LiteralPath $f.State -Raw   | Should -Be $stateBefore
             Get-Content -LiteralPath $f.Archive -Raw | Should -Be $archiveBefore
         }

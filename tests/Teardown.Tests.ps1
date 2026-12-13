@@ -1462,6 +1462,7 @@ Describe 'Get-WorkerLeftovers, Format-WorkerLeftovers and Invoke-WorkerSweep' {
 
             $l = Get-WorkerLeftovers @script:Paths
             @($l.staleCopies | ForEach-Object path) | Should -Be @($old)
+            @($l.staleCopies | ForEach-Object workerId) | Should -Be @('w-archived') -Because 'the worker id, not the archive key'
         }
 
         It 'does not count a stale record''s copy that unfinished live work still points at' {
