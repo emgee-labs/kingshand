@@ -1,7 +1,8 @@
 #Requires -Version 7.0
 Set-StrictMode -Version Latest
 
-# bin\Watch.psm1 and bin\Watch.ps1 are the Hand's five watches as short commands. What is pinned
+# bin\Watch.psm1 and bin\Watch.ps1 are the Hand's five watches as short commands, and the steer
+# that ends in the worker watch. What is pinned
 # here is the contract the Hand relies on: every outcome the waits underneath can report comes back
 # as its own ONE line naming the outcome and what to do next, nothing is folded into a quieter
 # outcome, and a failure to read or to run is named as that failure.
@@ -1012,9 +1013,10 @@ Describe 'The steer verb steers, then waits only where the text was taken' {
         Should -Invoke -ModuleName Herdr Wait-HerdrAgent -Times 1
     }
 
+    # No -TimeoutMinutes, so both take the module's own default - the path every real arm takes.
     It 'prints the same line the worker verb prints for the same wake' {
-        $steer  = @(& $script:WatchScript steer T-1 'x' -TimeoutMinutes 1)
-        $worker = @(& $script:WatchScript worker T-1 -TimeoutMinutes 1)
+        $steer  = @(& $script:WatchScript steer T-1 'x')
+        $worker = @(& $script:WatchScript worker T-1)
         $steer | Should -Be $worker
     }
 
