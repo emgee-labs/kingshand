@@ -114,6 +114,7 @@ $script:ClaudeIsWrapper = $false
 
 $actions = [System.Collections.Generic.List[string]]::new()
 $skipped = [System.Collections.Generic.List[string]]::new()
+$serviceDown = [System.Collections.Generic.List[string]]::new()
 
 function Write-Step { param([string]$Text) Write-Host ""; Write-Host "== $Text" }
 function Write-Ok   { param([string]$Text) Write-Host "  OK    $Text" }
@@ -654,7 +655,7 @@ function Install-NoMistakes {
     } finally {
         Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
     }
-    if (-not $step.ok) {
+    if (-not $step.replaced) {
         # A write that ran and failed has already said why above. What is left to say is a refusal
         # before anything was written, or a service that did not come back.
         if (-not $step.attempted -or $step.restarted -eq $false) {
@@ -665,6 +666,10 @@ function Install-NoMistakes {
 
     Write-Did "the review gate $($release.tag_name) installed to $Destination. It is deliberately not added to PATH."
     Write-Host '        Initialise it per repository before dispatching `no-mistakes` work there.'
+    if ($step.restarted -eq $false) {
+        Write-Miss "the review gate $($release.tag_name) is installed, but $($step.reason)"
+        $serviceDown.Add('no-mistakes')
+    }
     $true
 }
 
@@ -851,7 +856,8 @@ if ($InstallMissing -and ($missing.Count + $optional.Count) -gt 0) {
 #     refusal - and the review gate only with its background service stopped, which
 #     Invoke-ReviewGateReplacement in bin\Dependencies.psm1 owns. A pin that a
 #     requested sync could not reach makes this script exit 1, so `/update` reports
-#     it rather than claiming a clean install.
+#     it rather than claiming a clean install - and so does a review gate that moved
+#     but whose background service did not start again, reported as exactly that.
 # --------------------------------------------------------------------------------
 Write-Step 'Pinned versions'
 
@@ -1235,8 +1241,15 @@ if ($offPin.Count -gt 0) {
     Write-Host ""
     Write-Host ("Not moved to the version this release pins: " + ($offPin -join ', ') +
                 ". Each says why under Pinned versions above.")
-    if ($missing.Count -eq 0) { exit 1 }
 }
+
+if ($serviceDown.Count -gt 0) {
+    Write-Host ""
+    Write-Host ("Moved, but its background service did not start again: " + ($serviceDown -join ', ') +
+                ". Start it with ``no-mistakes daemon start``.")
+}
+
+if (($offPin.Count + $serviceDown.Count) -gt 0 -and $missing.Count -eq 0) { exit 1 }
 
 if ($missing.Count -gt 0) {
     Write-Host ""
