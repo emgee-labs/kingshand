@@ -105,6 +105,14 @@ Describe 'a staged copy of closed work' {
         Test-Path -LiteralPath $skill | Should -BeTrue
     }
 
+    It 'finds the browser module''s staged import''s original in the installation''s bin' {
+        $paths = New-File (Join-Path $script:H 'bin\Paths.psm1') 'paths'
+        $copy  = New-File (Join-Path $script:H 'data\T-1\read-first\Paths.psm1') 'paths'
+        $r = Invoke-Tidy $script:H -Apply
+        @($r.removed) | Should -Contain $copy
+        Test-Path -LiteralPath $paths | Should -BeTrue
+    }
+
     It 'finds the background wait''s original in the installation''s bin' {
         $wait = New-File (Join-Path $script:H 'bin\Wait-BackgroundProcess.ps1') 'wait'
         $copy = New-File (Join-Path $script:H 'data\T-1\read-first\Wait-BackgroundProcess.ps1') 'wait'
