@@ -367,7 +367,8 @@ tools\herdr\            herdr at its pinned version, SHA-256 verified by the ins
 docs\                   the architecture decisions worth keeping
 .no-mistakes.yaml       the branch kingshand's own work integrates into - dev, which every pull
                         request targets and every worker branches from, deliberately not the
-                        branch a fresh clone lands on
+                        branch a fresh clone lands on - and the review gate's guidance for
+                        tests\Docs.Tests.ps1
 instructions.example.md the template install.ps1 copies to instructions.md
 bootstrap.ps1           the one-line install: clones this repository, checks out the latest release
                         and runs install.ps1 there
