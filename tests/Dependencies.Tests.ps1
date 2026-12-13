@@ -597,6 +597,48 @@ Describe 'Invoke-ReviewGateReplacement replaces the gate only with its service s
         (Invoke-CallerShape).ok | Should -BeTrue
         $script:ReplaceSaw | Should -Be 'from-the-caller'
     }
+
+    Context 'the binary stays locked for a moment after the service stops' {
+        BeforeAll {
+            InModuleScope Dependencies { $script:GateReleaseWaitMs = 300; $script:GateReleasePollMs = 10 }
+        }
+        AfterAll {
+            InModuleScope Dependencies { $script:GateReleaseWaitMs = 10000; $script:GateReleasePollMs = 250 }
+        }
+
+        It 'waits for the binary to be released, then replaces it' {
+            Reset-Gate
+            $script:FreeAsks = 0
+            Mock -ModuleName Dependencies Test-ReviewGateBinaryFree {
+                $script:FreeAsks++
+                $script:FreeAsks -ge 3 -and -not $script:Gate.running
+            }
+            $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+            $r.ok        | Should -BeTrue
+            $r.replaced  | Should -BeTrue
+            $r.restarted | Should -BeTrue
+            $script:FreeAsks   | Should -Be 3
+            $script:ReplaceSaw | Should -BeFalse
+        }
+
+        It 'refuses when the binary is still held at the deadline, and starts the service again' {
+            Reset-Gate
+            Mock -ModuleName Dependencies Test-ReviewGateBinaryFree { $false }
+            $r = Invoke-ReviewGateReplacement -GatePath $script:GateExe -Replace (New-Replace)
+            $r.ok        | Should -BeFalse
+            $r.attempted | Should -BeFalse
+            $r.replaced  | Should -BeFalse
+            $r.stopped   | Should -BeTrue
+            $r.restarted | Should -BeTrue
+            $r.reason    | Should -Match 'held open'
+            $r.reason    | Should -Match ([regex]::Escape($script:GateExe))
+            $r.reason    | Should -Match ([regex]::Escape('-SyncPins'))
+            $script:ReplaceSaw | Should -BeNullOrEmpty -Because 'nothing is written to a held binary'
+            $script:Gate.calls -join ', ' |
+                Should -Be 'daemon status, daemon stop, daemon status, daemon start, daemon status'
+            $script:Gate.running | Should -BeTrue
+        }
+    }
 }
 
 Describe 'the weekly pin report' {

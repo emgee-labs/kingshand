@@ -439,6 +439,37 @@ function Get-ReviewGateServiceState {
     & $unknown "said $(Format-ReviewGateAnswer $a), which is neither running nor not running"
 }
 
+# Whether the gate's binary can be opened for exclusive write right now. It is opened with no
+# sharing and closed at once, and nothing is ever written to it. The narrow reader the wait below
+# decides on, separate so a test can stand in for a file held open.
+function Test-ReviewGateBinaryFree {
+    param([Parameter(Mandatory)][string]$GatePath)
+    try {
+        $fs = [IO.File]::Open($GatePath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $fs.Dispose()
+        $true
+    } catch { $false }
+}
+
+# How long to wait for Windows to let go of the gate's binary once its service reads as stopped,
+# and how often to look. Measured on 2026-12-13: the exe stays locked for 1-2 seconds after
+# `daemon stop` reports success, and about a second after a bare `daemon status`, with no gate
+# process left. Module-scoped so a test can shorten them.
+$script:GateReleaseWaitMs = 10000
+$script:GateReleasePollMs = 250
+
+# Waits, up to the deadline above, until the gate's binary can be opened for exclusive write.
+# Returns $true as soon as it can, $false when the deadline passes with it still held.
+function Wait-ReviewGateBinaryFree {
+    param([Parameter(Mandatory)][string]$GatePath)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        if (Test-ReviewGateBinaryFree -GatePath $GatePath) { return $true }
+        if ($clock.ElapsedMilliseconds -ge $script:GateReleaseWaitMs) { return $false }
+        Start-Sleep -Milliseconds $script:GateReleasePollMs
+    }
+}
+
 # Replaces the review gate's binary with its background service stopped, and starts it again after.
 #
 #   -GatePath  the installed binary - the one asked to stop and start its service, and the one
@@ -456,7 +487,8 @@ function Get-ReviewGateServiceState {
 #   .reason     why not .ok, in words a person can act on; empty when .ok
 #
 # A service that cannot be stopped, or whose state cannot be read, stops the step before anything
-# is written, so a file held open is never overwritten and no binary is left half-installed. One
+# is written, so a file held open is never overwritten and no binary is left half-installed. So
+# does a binary still held open once the wait for its release runs out. One
 # this stopped is started again whether or not the replacement worked. A service that was not
 # running is left not running.
 function Invoke-ReviewGateReplacement {
@@ -470,6 +502,7 @@ function Invoke-ReviewGateReplacement {
         ok = $false; attempted = $false; replaced = $false; stopped = $false; restarted = $null; reason = ''
     }
     $retry = Get-InstallerCommand '-SyncPins'
+    $held  = $false
 
     if (Test-Path -LiteralPath $GatePath -PathType Leaf) {
         $before = Get-ReviewGateServiceState -GatePath $GatePath
@@ -502,17 +535,29 @@ function Invoke-ReviewGateReplacement {
             }
             $out.stopped = $true
         }
+
+        # Windows keeps the exe locked for a moment after the service reads as stopped, so wait
+        # for it to be released rather than writing into that window.
+        $held = -not (Wait-ReviewGateBinaryFree -GatePath $GatePath)
+        if ($held) {
+            $secs = [math]::Round($script:GateReleaseWaitMs / 1000, 1)
+            $out.reason = ("$GatePath was still held open $secs seconds after its background " +
+                           "service read as stopped, so nothing was replaced. Wait a moment, " +
+                           "then run $retry.")
+        }
     }
 
-    $out.attempted = $true
-    $failure = ''
-    try {
-        $said = @(& $Replace)
-        $out.replaced = ($said.Count -gt 0 -and $said[-1] -eq $true)
-    } catch {
-        $failure = " - $($_.Exception.Message)"
+    if (-not $held) {
+        $out.attempted = $true
+        $failure = ''
+        try {
+            $said = @(& $Replace)
+            $out.replaced = ($said.Count -gt 0 -and $said[-1] -eq $true)
+        } catch {
+            $failure = " - $($_.Exception.Message)"
+        }
+        if (-not $out.replaced) { $out.reason = "it could not be written to $GatePath$failure." }
     }
-    if (-not $out.replaced) { $out.reason = "it could not be written to $GatePath$failure." }
 
     if ($out.stopped) {
         $start = $null
