@@ -53,7 +53,8 @@
   until /annex runs, and nothing is dispatched until `muster` dispatches it.
 
   `.crew.workers[].archived` is $false on every row from crew.json. Records moved to the archive as
-  stale - Crew.psm1's header owns that - are rows only with -IncludeArchive, with `archived` $true.
+  stale - Crew.psm1's header owns that - are rows only with -IncludeArchive, with `archived` $true,
+  and always read not live with no agent state, never taking liveness from a worker sharing the id.
   The archive's tickets are always read for one thing, though: a brief whose worker was archived was
   dispatched, so it must never come back as an un-dispatched brief. An archive that cannot be read
   is a diagnostic, and the un-dispatched list may then over-report.
@@ -262,7 +263,7 @@ if ($crewReadable -and $listed.Count -gt 0) {
         # optional properties off the agent objects, which StrictMode Latest would turn into an
         # exception if it inherited the setting from here. Assigned, never wrapped in @(): the
         # script returns its rows as one list - statute's collection-return rule.
-        $rows = & { Set-StrictMode -Off; & $statusScript -StatePath $StatePath -IncludeArchive:$withArchive }
+        $rows = & { Set-StrictMode -Off; & $statusScript -StatePath $StatePath }
     } catch {
         Add-Fault 'liveness' $_.Exception.Message
         $rows = $null
@@ -275,15 +276,14 @@ if ($crewReadable -and $listed.Count -gt 0) {
         $id = if ($archived) { Get-Field $w 'id' } else { $key }
 
         $row = $null
-        if ($null -ne $rows) {
-            $row = @($rows | Where-Object {
-                (Get-Field $_ 'id') -eq $id -and (Get-Field $_ 'archived' 'False') -eq "$archived"
-            }) | Select-Object -First 1
+        if (-not $archived -and $null -ne $rows) {
+            $row = @($rows | Where-Object { (Get-Field $_ 'id') -eq $id }) | Select-Object -First 1
         }
 
         # $null is unknown liveness, never dead. Only a join that actually ran can say dead.
         $live = $null
-        if ($null -ne $row) { $live = ((Get-Field $row 'live') -eq 'True') }
+        if ($archived) { $live = $false }
+        elseif ($null -ne $row) { $live = ((Get-Field $row 'live') -eq 'True') }
 
         # What rides this worker's branch - see Crew.psm1's Get-CrewItems, which owns both shapes.
         $items = @(); $itemsError = ''

@@ -46,8 +46,9 @@
 
   `archived` is $false on every row from crew.json. The archive beside it - records moved out as
   stale, which Crew.psm1's header owns - is read only with -IncludeArchive, and then each of its
-  records is one more row with `archived` $true, joined with herdr exactly as the others are.
-  Without the switch the archive file is not opened at all.
+  records is one more row with `archived` $true. An archived row is never joined with herdr: it
+  always reads not live with no agent state, because a record is archived only when it is not
+  live. Without the switch the archive file is not opened at all.
 #>
 [CmdletBinding()]
 param([string]$StatePath, [switch]$IncludeArchive)
@@ -76,7 +77,7 @@ if ($IncludeArchive) {
 # This is what says which workers herdr knows about; what state each one is really in is corrected
 # per live worker below.
 $agents = @()
-if ($sources.Count -gt 0) {
+if ($state.workers.Count -gt 0) {
     # Get-HerdrAgents already swallows herdr's own errors and returns an empty list, so a server
     # that is not running reads as no live agents - which is the truth: herdr's panes die with it.
     # A herdr that is not installed at all still throws, and that is deliberate: reporting every
@@ -99,7 +100,9 @@ foreach ($src in $sources) {
     # is a worker herdr can never have known - it reads as not live, and it must not take the rest
     # of the fleet's status down with it.
     $herdrName = $null
-    try { $herdrName = ConvertTo-HerdrAgentName -Name $id } catch { $herdrName = $null }
+    if (-not $archived) {
+        try { $herdrName = ConvertTo-HerdrAgentName -Name $id } catch { $herdrName = $null }
+    }
 
     $a = $null
     if ($herdrName) {

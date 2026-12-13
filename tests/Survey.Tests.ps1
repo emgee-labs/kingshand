@@ -522,6 +522,24 @@ Describe 'the archive in the snapshot' {
         @($s.data.undispatched.id) | Should -Not -Contain 'T-1001'
     }
 
+    It 'never lends an archived row the liveness of a worker sharing its id' {
+        $f = New-ArchivedFixture 'archive-reused'
+        $archive = Join-Path (Split-Path $f.State) 'crew-archive.json'
+        @{ kind = 'kingshand-crew-archive'; workers = @{
+            'live-one@2026-01-01T00:00:00Z' = @{ id = 'live-one'; ticket = 'live-one'; kind = 'adhoc'; repo = 'acme-web'; stage = 'ready'
+                                                archived_at = '2026-01-01T00:00:00Z'; archive_reason = 'copy gone' } } } |
+            ConvertTo-Json -Depth 8 | Set-Content -Path $archive -Encoding utf8
+        $s = & $script:SnapshotScript -RegistryPath $f.Registry -DataPath $f.Data -StatePath $f.State -IncludeArchive
+        $current  = @($s.crew.workers | Where-Object { $_.id -eq 'live-one' -and -not $_.archived })
+        $archived = @($s.crew.workers | Where-Object { $_.id -eq 'live-one' -and $_.archived })
+        $current.Count  | Should -Be 1
+        $current[0].stage | Should -Be 'gating'
+        $archived.Count | Should -Be 1
+        $archived[0].live        | Should -BeExactly $false
+        $archived[0].agentState  | Should -Be ''
+        $archived[0].agentStatus | Should -Be ''
+    }
+
     It 'says an archive it cannot read is unreadable, and still returns the rest' {
         $s = Get-Snapshot (New-ArchivedFixture 'archive-broken' -ArchiveText '{"x":1}')
         @($s.crew.workers.id) | Should -Be @('live-one')
