@@ -489,7 +489,7 @@ function Invoke-ReviewGateReplacement {
                 $out.reason = ("its background service could not be stopped, so nothing was " +
                                "replaced. The gate said: $(Format-ReviewGateAnswer $stop). It refuses " +
                                'while a gate run is in progress, because stopping it would break ' +
-                               "that run - let the run finish, then run $retry.")
+                               "that run. If one is, let it finish; then run $retry.")
                 return [pscustomobject]$out
             }
             $after = Get-ReviewGateServiceState -GatePath $GatePath

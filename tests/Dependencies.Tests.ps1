@@ -487,7 +487,7 @@ Describe 'Invoke-ReviewGateReplacement replaces the gate only with its service s
         $r.attempted | Should -BeFalse
         $r.reason    | Should -Match '01ABC'
         $r.reason    | Should -Match 'feature-x'
-        $r.reason    | Should -Match 'in progress'
+        $r.replaced  | Should -BeFalse
         $script:ReplaceSaw | Should -BeNullOrEmpty -Because 'nothing is written when the service will not stop'
         $script:Gate.calls -join ', ' | Should -Be 'daemon status, daemon stop'
         $script:Gate.running | Should -BeTrue
