@@ -8142,6 +8142,16 @@ Describe 'the installation has a version, and one command moves it to a release'
                      'as a separate ceremony on its own schedule.')
     }
 
+    It 'fast-forwards local main and dev after the tag is pushed, and never merges back into dev' {
+        Assert-Phrase -Text $script:VersionDoc -Where 'the versioning record' `
+            -Phrase ('**fast-forward local `main` to `origin/main` and local `dev` to ' +
+                     '`origin/dev`, both fast-forward only.**')
+        Assert-Phrase -Text $script:VersionDoc -Where 'the versioning record' `
+            -Phrase '**Never merge `main` or a release tag back into `dev`.**'
+        Assert-Phrase -Text $script:VersionDoc -Where 'the versioning record' `
+            -Phrase '**A refused fast-forward is reported as a divergence, and nothing is merged**'
+    }
+
     It 'says a pre-release tag is not a release anybody is moved to' {
         Assert-Phrase -Text $script:VersionDoc -Where 'the versioning record' `
             -Phrase ('**A pre-release tag is deliberately not a release `/update` will move anyone ' +
