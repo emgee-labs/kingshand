@@ -19,7 +19,7 @@ Set-StrictMode -Version Latest
 # The tools it asks, rather than parsing anything itself: `tasks-axi ready` for which items are
 # unblocked and unheld (its TOON decoded by GateRun.psm1's decoder), `gh pr view --json` for a pull
 # request's head and checks, `git` for refs, Usage.psm1's reading for the window, and herdr's screen
-# through Herdr.psm1. docs\2026-10-21-nights-watch.md records the design.
+# and liveness through Herdr.psm1. docs\2026-10-21-nights-watch.md records the design.
 
 # Nested imports WITHOUT -Force - `statute`'s style rules own why.
 Import-Module (Join-Path $PSScriptRoot 'Paths.psm1')
@@ -76,13 +76,29 @@ function New-WatchOptions {
     }
 }
 
-# Whether one more worker may be started now. Counted from what is live, never from what was meant.
+# Whether one more worker may be started now: $true or $false. Counted from what is live, never
+# from what was meant.
+#
+# -Options is the run's own, from New-WatchOptions, and is never defaulted here: a default would
+# quietly drop a -MaxWorkers the King gave. -LiveWorkers is optional; left out, the count is read
+# from Get-HerdrLiveness, every agent herdr lists - a worker started before the watch holds a slot
+# too. A liveness read that comes back unknown refuses the slot rather than counting zero, and says
+# so in a warning naming the read that failed and its evidence.
 function Test-WatchDispatchSlot {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]$Options,
-        [Parameter(Mandatory)][int]$LiveWorkers
+        [int]$LiveWorkers
     )
+    if (-not $PSBoundParameters.ContainsKey('LiveWorkers')) {
+        $liveness = Get-HerdrLiveness
+        if ($liveness.state -eq 'unknown') {
+            Write-Warning ("No dispatch slot: whether any worker is live could not be read " +
+                "($($liveness.read)) - $($liveness.evidence)")
+            return $false
+        }
+        $LiveWorkers = @($liveness.workers).Count
+    }
     $LiveWorkers -lt $Options.maxWorkers
 }
 

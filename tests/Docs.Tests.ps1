@@ -11097,6 +11097,15 @@ Describe 'night''s watch is regency plus queue-working, and merges only under +w
             -Phrase '**When the pool is empty the watch stops, and records that it stopped and why.**'
     }
 
+    # The call is pinned as the skill writes it, because a bare name once threw for its missing
+    # mandatory parameters mid-watch; NightsWatch.Tests.ps1 drives the same call through the code.
+    It 'shows the whole dispatch-slot call, and refuses the slot on an unknown liveness read' {
+        Assert-Phrase -Text $script:Nw -Where 'the nights-watch skill' `
+            -Phrase 'take `Test-WatchDispatchSlot -Options $opts` and a usage reading'
+        Assert-Phrase -Text $script:Nw -Where 'the nights-watch skill' `
+            -Phrase '**a liveness read that comes back unknown refuses the slot**'
+    }
+
     It 'states its merge token at the owner +merge already has, and admits it into hard rule 2' {
         Assert-Phrase -Text $script:NwHand -Where 'CLAUDE.md hard rule 2' `
             -Phrase ('**The one named exception is a merge while night''s watch is in force, which ' +

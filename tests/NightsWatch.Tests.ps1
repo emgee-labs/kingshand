@@ -77,6 +77,32 @@ Describe 'the invocation' {
         Test-WatchDispatchSlot -Options $script:Opts -LiveWorkers 1 | Should -BeTrue
         Test-WatchDispatchSlot -Options $script:Opts -LiveWorkers 2 | Should -BeFalse
     }
+
+    It 'counts the live workers itself when called as the skill shows' {
+        Mock -ModuleName NightsWatch Get-HerdrLiveness {
+            [pscustomobject]@{ state = 'live'; workers = @([pscustomobject]@{ name = 'w1' }); read = ''; evidence = '' }
+        }
+        Test-WatchDispatchSlot -Options $script:Opts | Should -BeTrue
+
+        Mock -ModuleName NightsWatch Get-HerdrLiveness {
+            [pscustomobject]@{ state = 'live'; workers = @([pscustomobject]@{ name = 'w1' }, [pscustomobject]@{ name = 'w2' }); read = ''; evidence = '' }
+        }
+        Test-WatchDispatchSlot -Options $script:Opts | Should -BeFalse
+    }
+
+    It 'grants a slot where herdr reads no worker at all' {
+        Mock -ModuleName NightsWatch Get-HerdrLiveness { [pscustomobject]@{ state = 'none'; workers = @(); read = ''; evidence = '' } }
+        Test-WatchDispatchSlot -Options $script:Opts | Should -BeTrue
+    }
+
+    It 'refuses the slot and names the failed read where liveness is unknown' {
+        Mock -ModuleName NightsWatch Get-HerdrLiveness {
+            [pscustomobject]@{ state = 'unknown'; workers = @(); read = 'agents'; evidence = 'herdr agent list: boom' }
+        }
+        $r = Test-WatchDispatchSlot -Options $script:Opts -WarningVariable w -WarningAction SilentlyContinue
+        $r | Should -BeFalse
+        "$w" | Should -BeLike '*could not be read (agents)*herdr agent list: boom*'
+    }
 }
 
 Describe 'the pool is only work the queue can prove is decided' {
