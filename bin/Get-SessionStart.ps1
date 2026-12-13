@@ -619,6 +619,7 @@ try {
     $workers  = @($snap.crew.workers)
     $staleIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     $staleLine = ''
+    $script:StaleUnreadable = $false
     try {
         Import-Module (Join-Path $PSScriptRoot 'Crew.psm1') -Force -ErrorAction Stop
         $stale = Get-CrewStale -StatePath $StatePath -DataPath $DataPath
@@ -629,7 +630,12 @@ try {
                           "$($stale.Count - $auto) ask. Get-CrewStale lists them, Move-CrewToArchive moves one.")
         }
     } catch {
-        $staleLine = '  STALE-WORKERS: unreadable, so none was set aside - ' + (Format-Fault $_.Exception.Message)
+        # Cut short, as the LEFTOVERS line is: the digest is built to a fixed limit, and
+        # Get-CrewStale gives the full reason to whoever runs it.
+        $why = Format-Fault $_.Exception.Message
+        if ($why.Length -gt 90) { $why = $why.Substring(0, 90) + '...' }
+        $staleLine = '  STALE-WORKERS: unreadable, so none was set aside - ' + $why
+        $script:StaleUnreadable = $true
     }
     $isLive   = { param($w) $w.live -eq $true }
     $isOver   = { param($w) (Get-Field $w 'over') -eq 'True' }
@@ -778,9 +784,12 @@ try {
     # never clears them - Teardown.psm1 owns why. Not sized here: the walk outlasts the hook.
     $staleCopies = $leftovers.staleCopies
     if ($null -eq $staleCopies) {
-        # Where the copies themselves could not be read, the LEFTOVERS line above already says so.
-        if ($null -ne $leftovers.copies -and $leftovers.staleCopiesError) {
-            Add-Line ('  STALE-COPIES: unreadable - ' + (Format-Fault "$($leftovers.staleCopiesError)"))
+        # Where the copies could not be read the LEFTOVERS line already says so, and where the stale
+        # records could not be read the STALE-WORKERS line does - one line per failure, not two.
+        if ($null -ne $leftovers.copies -and $leftovers.staleCopiesError -and -not $script:StaleUnreadable) {
+            $why = Format-Fault "$($leftovers.staleCopiesError)"
+            if ($why.Length -gt 90) { $why = $why.Substring(0, 90) + '...' }
+            Add-Line ('  STALE-COPIES: unreadable - ' + $why)
         }
     } elseif (@($staleCopies).Count -gt 0) {
         Add-Line ("  STALE-COPIES: $(@($staleCopies).Count) held by stale records, never swept. " +

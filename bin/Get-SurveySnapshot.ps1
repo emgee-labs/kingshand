@@ -177,6 +177,8 @@ if ($crewReadable) {
             $crewTickets += $aid
             $t = $archiveState.workers[$aid]['ticket']
             if ($t) { $crewTickets += [string]$t }
+            # Every id an archived session worker carried, as for one in crew.json above.
+            try { foreach ($it in (Get-CrewItems -State $archiveState -WorkerId $aid)) { $crewTickets += [string]$it.id } } catch { }
         }
     } catch {
         Add-Fault 'archive' $_.Exception.Message

@@ -2155,6 +2155,18 @@ Describe 'stale worker records get a line of their own' {
         $text.Contains('- gone-and-old') | Should -BeTrue -Because 'an unknown read hides nobody'
         $text.Contains('- parked-and-old') | Should -BeTrue
         $text.Contains(' stale, ') | Should -BeFalse
+        $text.Contains('STALE-COPIES') | Should -BeFalse -Because 'one failure is said once'
+    }
+
+    It 'says the stale copies are unreadable when only they could not be read' {
+        $f = New-StaleFixture 'stale-copies-unreadable'
+        Set-Content -LiteralPath (Join-Path (Split-Path $f.State) 'crew-archive.json') -Value '{"x":1}' -Encoding utf8
+        $text = Get-DigestWithHerdr $f $script:Stopped
+        $line = @($text -split "`r?`n" | Where-Object {
+            $_ -like '  STALE-COPIES: unreadable - the stale records could not be read: The file at *' })
+        $line.Count | Should -Be 1
+        $line[0].Length | Should -BeLessOrEqual 160 -Because 'the full reason is the function''s to give, not the digest''s'
+        $text.Contains('STALE-WORKERS: 2 not live') | Should -BeTrue
     }
 
     It 'counts the copies stale records still hold, on a line of their own' {

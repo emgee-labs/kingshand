@@ -493,6 +493,17 @@ Describe 'the archive in the snapshot' {
         ($s.crew.workers | Where-Object id -eq 'old-one').ticket   | Should -Be 'T-0900'
     }
 
+    It 'does not list a brief for an item an archived session worker carried as un-dispatched' {
+        $f = New-ArchivedFixture 'archive-session'
+        $archive = Join-Path (Split-Path $f.State) 'crew-archive.json'
+        @{ kind = 'kingshand-crew-archive'; workers = @{
+            'acme-session' = @{ ticket = 'T-0901'; kind = 'ticket'; repo = 'acme-web'; stage = 'ready'; session = $true
+                                items = @(@{ id = 'T-0901'; kind = 'ticket' }, @{ id = 'T-0902'; kind = 'ticket' }) } } } |
+            ConvertTo-Json -Depth 8 | Set-Content -Path $archive -Encoding utf8
+        New-WorkDirectory -Fixture $f -Id 'T-0902' -WithBrief | Out-Null
+        @((Get-Snapshot $f).data.undispatched.id) | Should -Not -Contain 'T-0902'
+    }
+
     It 'says an archive it cannot read is unreadable, and still returns the rest' {
         $s = Get-Snapshot (New-ArchivedFixture 'archive-broken' -ArchiveText '{"x":1}')
         @($s.crew.workers.id) | Should -Be @('live-one')
