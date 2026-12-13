@@ -7869,6 +7869,40 @@ Describe 'the default branch and the integration branch are two things' {
     }
 }
 
+# The review gate's test-quality rule and statute's "Prose rules need tests" disagree about the
+# pins in this file, and the gate raised that as a decision on change after change, answered the
+# same way every time. The guidance in `.no-mistakes.yaml` settles it, so deleting the guidance
+# must fail here rather than show up as the next parked run.
+#
+# The key block is matched as one literal run of this repository's own lines, never parsed: a
+# commented-out copy does not match, and the file is ours, so its shape is closed. The guidance
+# itself is prose and is pinned like any other rule.
+Describe 'the review gate is told the prose pins in Docs.Tests.ps1 are the convention' {
+    BeforeAll {
+        $script:GateYaml = Join-Path $script:Root '.no-mistakes.yaml'
+        $script:GateRaw  = (Get-Content -LiteralPath $script:GateYaml -Raw) -replace "`r`n", "`n"
+        $script:GateText = Get-DocText $script:GateYaml
+    }
+
+    It 'scopes a review instruction to tests/Docs.Tests.ps1' {
+        $block = "`nreview:`n  path_instructions:`n    - path: tests/Docs.Tests.ps1`n" +
+                 "      instructions: >-`n"
+        $script:GateRaw.Contains($block) |
+            Should -BeTrue -Because 'the gate applies repository guidance only by path'
+    }
+
+    It 'says the pins are deliberate and not to raise them, and exempts nothing else' {
+        Assert-Phrase -Text $script:GateText -Where '.no-mistakes.yaml review guidance' `
+            -Phrase ('The assertions in tests/Docs.Tests.ps1 that pin wording in CLAUDE.md and ' +
+                     'the skills are this repository''s deliberate convention')
+        Assert-Phrase -Text $script:GateText -Where '.no-mistakes.yaml review guidance' `
+            -Phrase ('Do not raise a finding that these prose assertions only check that text ' +
+                     'appears, prove no behaviour, or should be dropped.')
+        Assert-Phrase -Text $script:GateText -Where '.no-mistakes.yaml review guidance' `
+            -Phrase 'Everything else in this file is reviewed as usual'
+    }
+}
+
 # Kingshand had no version at all: nothing said which copy you were running, and `git pull` - which
 # takes whatever was pushed last - was the only way to move. The rules below are what replaced that,
 # and every one of them is prose that nothing else in the suite would miss if it were deleted.
