@@ -984,7 +984,12 @@ function Stop-CheckoutWorker {
     $restored = Restore-CheckoutWorkerSettings -RecordPath $RecordPath
 
     # The record was indexed when dispatch wrote it, so its line goes with it. A failure here is
-    # drift the next digest reports, never a reason to call the cleanup failed.
+    # drift the next digest reports, never a reason to call the cleanup failed. A removal touches
+    # only the index it names, and dispatch indexed the record under the project it resolved - the
+    # root index where it resolved none - so each line is dropped from the index that lists it,
+    # read back first, rather than from every index.
+    $dataArgs = @{}
+    if ($DataPath) { $dataArgs.DataPath = $DataPath }
     $dropped = @($RecordPath)
     $baseline = Get-CheckoutBaselinePath -BriefDirectory (Split-Path -Parent $RecordPath)
     $baselineRemoved = $false
@@ -995,8 +1000,13 @@ function Stop-CheckoutWorker {
     }
     foreach ($p in $dropped) {
         try {
-            if ($DataPath) { $null = Remove-IndexEntry -Path $p -DataPath $DataPath }
-            else           { $null = Remove-IndexEntry -Path $p }
+            $entries = Get-IndexEntries -All @dataArgs
+            $owners  = @($entries | Where-Object { Test-SamePath $_.fullPath $p } |
+                         ForEach-Object { "$($_.project)" } | Select-Object -Unique)
+            foreach ($o in $owners) {
+                if ($o) { $null = Remove-IndexEntry -Path $p -Project $o @dataArgs }
+                else    { $null = Remove-IndexEntry -Path $p @dataArgs }
+            }
         } catch {
             Write-Warning "The index line for $p could not be dropped ($($_.Exception.Message))."
         }

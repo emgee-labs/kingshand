@@ -514,20 +514,23 @@ Describe 'an entry whose file is gone can be dropped, so stale drift reaches zer
         @((Get-IndexDrift -DataPath $data).unindexed) | Should -Be @('data\here.md')
     }
 
-    # The path is the key and lives in exactly one index, so a named path searches them all. Scoping
-    # the search to whichever index -Project resolved to made a miss look identical to a clean index:
-    # dropping a project file's entry without naming the project returned an empty removal, no error,
-    # and left the stale count exactly where it was.
-    It 'finds the entry whichever index holds it, without being told the project' {
+    # A miss in the one index a removal is pointed at must not look like a clean index: dropping a
+    # project file's entry without naming the project used to return an empty removal, no error, and
+    # leave the stale count exactly where it was. It now refuses, naming the index that does list it.
+    It 'refuses a removal pointed at one index when only another index lists the path' {
         $data = New-DataFixture 'prune-project-scope'
         Write-DataFile -Path 'data\acme-spec.md' -Content 's' -Summary 'a project file' -Project 'acme' -DataPath $data | Out-Null
         Remove-Item -LiteralPath (Join-Path $data 'acme-spec.md') -Force
         @((Get-IndexDrift -DataPath $data).missing) | Should -Be @('data\acme-spec.md')
 
-        @((Remove-IndexEntry -Path 'data\acme-spec.md' -DataPath $data).removed) |
+        { Remove-IndexEntry -Path 'data\acme-spec.md' -DataPath $data } |
+            Should -Throw '*not in the root index*acme.md*-Project*'
+        @((Get-IndexDrift -DataPath $data).missing) | Should -Be @('data\acme-spec.md') `
+            -Because 'a refused removal touches nothing'
+
+        @((Remove-IndexEntry -Path 'data\acme-spec.md' -Project 'acme' -DataPath $data).removed) |
             Should -Be @('data\acme-spec.md')
-        @((Get-IndexDrift -DataPath $data).missing).Count |
-            Should -Be 0 -Because 'an empty removal must mean no index lists it, not that it looked in one'
+        @((Get-IndexDrift -DataPath $data).missing).Count | Should -Be 0
     }
 
     It 'removes nothing and reports nothing when the entry was never there' {
@@ -536,6 +539,126 @@ Describe 'an entry whose file is gone can be dropped, so stale drift reaches zer
 
         @((Remove-IndexEntry -Path 'data\never-listed.md' -DataPath $data).removed).Count | Should -Be 0
         @((Get-IndexEntries -All -DataPath $data) | ForEach-Object { $_.path }) | Should -Be @('data\a.md')
+    }
+}
+
+# A removal with no -Project, meant to drop one duplicate line from the root index, once took that
+# path's line out of every project index too, and they were restored by hand without their dates or
+# summaries. A removal touches the one index it is pointed at; every index takes -All, by name; and
+# a call that names no single scope is refused rather than widened.
+Describe 'a removal touches only the index it is pointed at' {
+    BeforeAll {
+        function New-SharedPathFixture {
+            param([Parameter(Mandatory)][string]$Name)
+            $data = New-DataFixture $Name
+            $null = New-DataFile -DataPath $data -Relative 'shared.md'
+            $null = Add-IndexEntry -Path 'data\shared.md' -Summary 'root line' -DataPath $data
+            $null = Add-IndexEntry -Path 'data\shared.md' -Summary 'acme line' -Project 'acme' -DataPath $data
+            $null = Add-IndexEntry -Path 'data\shared.md' -Summary 'beta line' -Project 'beta' -DataPath $data
+            $data
+        }
+
+        function Get-IndexTexts {
+            param([Parameter(Mandatory)][string]$DataPath)
+            $t = @{}
+            foreach ($p in (Get-AllIndexPaths -DataPath $DataPath)) {
+                $t[(Split-Path $p -Leaf)] = [System.IO.File]::ReadAllText($p)
+            }
+            $t
+        }
+
+        function Get-ListingIndexes {
+            param([Parameter(Mandatory)][string]$DataPath)
+            @((Get-IndexEntries -All -DataPath $DataPath) | Where-Object { $_.path -eq 'data\shared.md' } |
+                ForEach-Object { if ($_.project) { $_.project } else { 'root' } })
+        }
+    }
+
+    It 'drops the root index''s line only when no project is named' {
+        $data   = New-SharedPathFixture 'scope-root'
+        $before = Get-IndexTexts -DataPath $data
+
+        $r = Remove-IndexEntry -Path 'data\shared.md' -Force -DataPath $data
+
+        @($r.removed) | Should -Be @('data\shared.md')
+        @($r.indexes) | Should -Be @(Get-IndexPath -DataPath $data)
+        Get-ListingIndexes -DataPath $data | Should -Be @('acme', 'beta')
+        $after = Get-IndexTexts -DataPath $data
+        $after['acme.md'] | Should -Be $before['acme.md'] -Because 'a project index keeps its date and summary'
+        $after['beta.md'] | Should -Be $before['beta.md']
+    }
+
+    It 'drops the named project''s line only when -Project is passed' {
+        $data   = New-SharedPathFixture 'scope-project'
+        $before = Get-IndexTexts -DataPath $data
+
+        $r = Remove-IndexEntry -Path 'data\shared.md' -Project 'acme' -Force -DataPath $data
+
+        @($r.removed) | Should -Be @('data\shared.md')
+        Get-ListingIndexes -DataPath $data | Should -Be @('root', 'beta')
+        $after = Get-IndexTexts -DataPath $data
+        $after['index.md'] | Should -Be $before['index.md']
+        $after['beta.md']  | Should -Be $before['beta.md']
+    }
+
+    It 'drops the line from every index only when -All asks for it by name' {
+        $data = New-SharedPathFixture 'scope-all'
+
+        $r = Remove-IndexEntry -Path 'data\shared.md' -All -Force -DataPath $data
+
+        @($r.removed) | Should -Be @('data\shared.md', 'data\shared.md', 'data\shared.md')
+        @($r.indexes).Count | Should -Be 3
+        @(Get-ListingIndexes -DataPath $data).Count | Should -Be 0
+    }
+
+    It 'prunes the root index only when -Missing names no project and no -All' {
+        $data = New-SharedPathFixture 'scope-missing-root'
+        Remove-Item -LiteralPath (Join-Path $data 'shared.md') -Force
+
+        @((Remove-IndexEntry -Missing -DataPath $data).removed) | Should -Be @('data\shared.md')
+        Get-ListingIndexes -DataPath $data | Should -Be @('acme', 'beta')
+
+        @((Remove-IndexEntry -Missing -Project 'beta' -DataPath $data).removed) | Should -Be @('data\shared.md')
+        Get-ListingIndexes -DataPath $data | Should -Be @('acme')
+    }
+
+    It 'refuses -Project with -All on a named path, and touches nothing' {
+        $data   = New-SharedPathFixture 'scope-refuse-path'
+        $before = Get-IndexTexts -DataPath $data
+
+        { Remove-IndexEntry -Path 'data\shared.md' -Project 'acme' -All -Force -DataPath $data } |
+            Should -Throw '*-Project and -All*'
+        (Get-IndexTexts -DataPath $data).Values | Sort-Object | Should -Be ($before.Values | Sort-Object)
+    }
+
+    It 'refuses -Project with -All on -Missing, where -All used to win silently' {
+        $data = New-SharedPathFixture 'scope-refuse-missing'
+        Remove-Item -LiteralPath (Join-Path $data 'shared.md') -Force
+        $before = Get-IndexTexts -DataPath $data
+
+        { Remove-IndexEntry -Missing -Project 'acme' -All -DataPath $data } | Should -Throw '*-Project and -All*'
+        (Get-IndexTexts -DataPath $data).Values | Sort-Object | Should -Be ($before.Values | Sort-Object)
+    }
+
+    # An empty variable handed to -Project would otherwise read as no project at all and widen the
+    # call to the root index - the caller meant a project and the function cannot tell which.
+    It 'refuses a -Project passed empty rather than reading it as the root index' {
+        $data   = New-SharedPathFixture 'scope-refuse-empty'
+        $before = Get-IndexTexts -DataPath $data
+        $none   = ''
+
+        { Remove-IndexEntry -Path 'data\shared.md' -Project $none -Force -DataPath $data } |
+            Should -Throw '*-Project was passed empty*'
+        { Remove-IndexEntry -Missing -Project '  ' -DataPath $data } | Should -Throw '*-Project was passed empty*'
+        (Get-IndexTexts -DataPath $data).Values | Sort-Object | Should -Be ($before.Values | Sort-Object)
+    }
+
+    It 'still clears every stale entry across every index with -Missing -All' {
+        $data = New-SharedPathFixture 'scope-missing-all'
+        Remove-Item -LiteralPath (Join-Path $data 'shared.md') -Force
+
+        @((Remove-IndexEntry -Missing -All -DataPath $data).removed).Count | Should -Be 3
+        @((Get-IndexDrift -DataPath $data).missing).Count | Should -Be 0
     }
 }
 
