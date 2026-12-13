@@ -410,8 +410,8 @@ function Format-SteerNotTaken {
 # text and reads the screen back until the worker is seen working. Only a steer it saw taken is
 # followed by the wait, and that wait is Watch-Worker's own, so its line is exactly the line
 # `Watch.ps1 worker` would have printed - or, given -RepoPath and -Branch both, Watch-Delivery's,
-# exactly the line `Watch.ps1 delivery` would have printed. A steer that was not taken is reported on its own line
-# and nothing is waited on. The steer reading the worker working is what makes arming straight
+# exactly the line `Watch.ps1 delivery` would have printed. A steer that was not taken is reported
+# on its own line and nothing is waited on. The steer reading the worker working is what makes arming straight
 # after it safe: the stale `idle` a bare send leaves behind has already gone.
 #
 # A screen read that fails after the confirmation saw the text taken does not stop the wait - the
