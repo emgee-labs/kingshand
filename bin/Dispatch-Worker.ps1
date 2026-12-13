@@ -281,8 +281,13 @@
   the family's own file this script attaches itself, two entries whose file names would collide in
   the staging directory - the background-process wait's, the change classifier's and the cold-review
   wait's own leaves included - a standing file that is there and cannot be opened, any of those three
-  scripts missing from this installation, and a
+  scripts missing from this installation, the Paths.psm1 a staged BrowserVerify.psm1 imports missing
+  from beside its source or colliding with another file of that name, and a
   dispatch file that is somebody else's or cannot be written to.
+
+  WHEREVER BrowserVerify.psm1 IS STAGED, the Paths.psm1 beside its source is staged with it,
+  because the module imports it from its own directory and a copy alone would not load. No line
+  in the dispatch file names it: it is there for the import, not to be read.
 
   The usage refusal is the one exception to that shape, and it is about a number rather than a path.
   bin\Usage.psm1 owns where the number comes from and what its three answers mean; the only thing
@@ -1000,6 +1005,38 @@ if ($hasBrowser) {
     }
 }
 
+# WHAT THE BROWSER MODULE IMPORTS travels with it. BrowserVerify.psm1 imports Paths.psm1 from its
+# own directory, so a copy staged alone loads without the platform answer it needs and the worker's
+# first credential check dies on a command that is not there. So wherever the module is staged -
+# browser brief or not, since the copy is equally unimportable either way - Paths.psm1 is staged
+# beside it, taken from beside the module's own source so the copy imports exactly what the original
+# does. It is not reading material, so no line names it; it is there for the import alone.
+#
+# Same leaf-name space as every other copy: a -ReadPath naming a DIFFERENT Paths.psm1 would land on
+# it and is refused, while the same file passed by hand is simply the same copy. A source that is
+# missing or cannot be opened is refused by name, like the scripts above, because the copy it
+# stands beside would not import either.
+$pathsLeaf   = 'Paths.psm1'
+$pathsSource = $null
+if ($staged.ContainsKey('BrowserVerify.psm1')) {
+    $pathsSource = [System.IO.Path]::GetFullPath(
+        (Join-Path (Split-Path $staged['BrowserVerify.psm1'] -Parent) $pathsLeaf))
+    if ($staged.ContainsKey($pathsLeaf) -and
+        -not $staged[$pathsLeaf].Equals($pathsSource, (Get-PathComparison))) {
+        throw ("Read first names $($staged[$pathsLeaf]), and this dispatch stages $pathsSource " +
+               "under that same name, $pathsLeaf, because the browser module it also stages " +
+               "imports it from beside itself. One would overwrite the other. Pass the file under " +
+               "a distinct name. Nothing was created.")
+    }
+    try { [System.IO.File]::OpenRead($pathsSource).Dispose() }
+    catch {
+        throw ("The browser module $($staged['BrowserVerify.psm1']) imports $pathsLeaf from beside " +
+               "itself, and $pathsSource could not be opened ($($_.Exception.Message)), so the " +
+               "staged copy would not import. Restore the file before dispatching. Nothing was " +
+               "created.")
+    }
+}
+
 # The index gate. The section exists; this asks whether the index behind it was actually consulted.
 #
 # The index was built, written to as files are written, and nothing obliged anyone to open it - and
@@ -1512,6 +1549,9 @@ foreach ($a in $autoStaged) {
 Copy-Item -LiteralPath $waitSource -Destination (Join-Path $readFirstDir $waitLeaf) -Force
 Copy-Item -LiteralPath $tierSource -Destination $tierCopy -Force
 Copy-Item -LiteralPath $coldSource -Destination $coldCopy -Force
+if ($pathsSource) {
+    Copy-Item -LiteralPath $pathsSource -Destination (Join-Path $readFirstDir $pathsLeaf) -Force
+}
 
 # And the worker is told, because a copy nothing names reaches nobody. Written AFTER the copies, so
 # the file never names one that failed to arrive. Not indexed: it is derived from the brief beside
