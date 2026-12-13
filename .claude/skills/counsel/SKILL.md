@@ -129,6 +129,19 @@ for, and that is five parts of one written deliverable, in the worker's `report.
    which is the point of doing this at all.
 5. **The overlap map**, whenever there is more than one story. Its own section below.
 
+Two things the brief must also say, because an analysis dispatch is unlike an implementation one:
+
+- **It changes nothing.** Write the scope as reading only, and say so in the exclusions: this
+  dispatch writes its own `report.md` and no other file. **Then say in one line which instruction
+  wins: where the read-only scope and the pasted Done-means block disagree, the read-only scope
+  wins - over committing on the branch, running the review gate, pushing, opening a pull request
+  and merging alike.** `CLAUDE.md`'s Knowledge routing [rule:claude/knowledge-routing] puts that
+  call in the brief, and a worker
+  left to choose between reading only and delivering picks wrong half the time. An analysis that
+  comes back with a commit, a pushed branch or a pull request has exceeded its brief.
+- **Where two shapes are live, compare them.** Two or three approaches, their trade-offs, and a
+  recommendation. That is the brainstorming half, and its own section below owns it.
+
 ### The assumption table, and checking the records before assuming
 
 **Wherever the reading meets a point the story, the ticket and the King's settled answers leave
@@ -155,19 +168,6 @@ filed.
 and the way questions are put are exactly what they would have been without it. It does not ask for
 developer lanes, effort rounds, per-file plans or a task per step - an analysis that grows into a
 long implementation plan has stopped being a set of tickets the King can file.
-
-Two things the brief must also say, because an analysis dispatch is unlike an implementation one:
-
-- **It changes nothing.** Write the scope as reading only, and say so in the exclusions: this
-  dispatch writes its own `report.md` and no other file. **Then say in one line which instruction
-  wins: where the read-only scope and the pasted Done-means block disagree, the read-only scope
-  wins - over committing on the branch, running the review gate, pushing, opening a pull request
-  and merging alike.** `CLAUDE.md`'s Knowledge routing [rule:claude/knowledge-routing] puts that
-  call in the brief, and a worker
-  left to choose between reading only and delivering picks wrong half the time. An analysis that
-  comes back with a commit, a pushed branch or a pull request has exceeded its brief.
-- **Where two shapes are live, compare them.** Two or three approaches, their trade-offs, and a
-  recommendation. That is the brainstorming half, and its own section below owns it.
 
 ### How an analysis dispatch ends, and what `muster` still lacks
 
