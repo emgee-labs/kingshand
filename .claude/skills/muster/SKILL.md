@@ -1516,8 +1516,8 @@ means the skip and its reason are recorded where the helper's wait reads them, a
 more to do. **`DISPATCHED`** means a reviewer is running as `<id>-review`: record it from
 `$c.dispatch` exactly as any worker is recorded above, with no backlog item of its own, and arm
 `Watch.ps1 worker <id>-review`. **`Start-RecordedColdReview -Worker "<id>" -RepoPath "<repo>"`
-from `bin\HandVerbs.psm1` makes the call above and that record in one**, reading the base recorded for
-the helper. When it settles with its report written, hand the findings back to the
+from `bin\HandVerbs.psm1` makes the call above and that record in one**, reading the base
+recorded for the helper. When it settles with its report written, hand the findings back to the
 helper waiting on them:
 
 ```powershell

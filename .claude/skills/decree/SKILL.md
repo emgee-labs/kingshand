@@ -117,7 +117,9 @@ Run every command from `$env:KINGSHAND_HOME` so `.tasks.toml` resolves.
 
 **`Register-SteadDecision` in `bin\HandVerbs.psm1` runs the in-stead row as one call**, in its
 order, then the away journal's `decided` entry with its mandatory basis. It decides nothing:
-whether the decision may be answered at all is `petition`'s, settled before the call.
+whether the decision may be answered at all is `petition`'s, settled before the call. It is not
+the wrapper refused above - it adds no verb `tasks-axi` lacks, only runs `add`, `hold`, `block`
+and `done` - and this skill still owns the reason and note wording it fills in.
 
 Seven mechanical facts this depends on, each confirmed against the tool rather than assumed:
 

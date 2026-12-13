@@ -52,6 +52,7 @@ param([string]$RepoPath, [string]$Name, [string]$BriefPath, [string[]]$ReadPath 
       [string]$DataPath = '')
 $global:HandStubCalls.Add($PSBoundParameters)
 if ($global:HandStubRefuse) { throw $global:HandStubRefuse }
+if ($global:HandStubNothing) { return }
 Write-Warning 'base resolved to origin/dev'
 @{ id = $Name; worktree = "C:\copies\$Name"; branch = "worktree-$Name"; base = 'origin/dev'
    branchCut = $global:HandStubCut; readable = $true; startPrompt = 'taken'; paneId = 'p-9' }
@@ -75,11 +76,12 @@ Describe 'Start-RecordedWorker' {
         $global:HandStubCalls  = [System.Collections.Generic.List[object]]::new()
         $global:HandStubRefuse = ''
         $global:HandStubCut    = $true
+        $global:HandStubNothing = $false
         Set-Axi
         Mock -ModuleName HandVerbs Write-AwayJournalEntry { $script:Seen.journal = @{ Kind = $Kind; Worker = $Worker; Basis = $Basis; FlagPath = $FlagPath; Text = $Text } }
         $script:Seen = @{ journal = $null; review = $null }
     }
-    AfterAll { Remove-Variable -Scope Global -Name HandStubCalls, HandStubRefuse, HandStubCut -ErrorAction SilentlyContinue }
+    AfterAll { Remove-Variable -Scope Global -Name HandStubCalls, HandStubRefuse, HandStubCut, HandStubNothing -ErrorAction SilentlyContinue }
 
     It 'indexes the brief, dispatches, records the pane, starts the item, and skips the journal with no away period' {
         $r = New-Root
@@ -507,5 +509,110 @@ Describe 'Complete-ReadOnlyCloseOut against a real branch' {
         $v.failedAt | Should -Be 'check'
         $v.error | Should -BeLike '*could not count*'
         $script:AxiCalls.Count | Should -Be 0
+    }
+}
+Describe 'the refusals the other cases stand in for' {
+    # Each one forced at its real source: the queue tool missing or failing, a helper recorded with
+    # no base, and dispatch handing back nothing.
+    BeforeEach {
+        $global:HandStubCalls  = [System.Collections.Generic.List[object]]::new()
+        $global:HandStubRefuse = ''
+        $global:HandStubCut    = $true
+        $global:HandStubNothing = $false
+        $script:SavedPath = $env:PATH
+    }
+    AfterEach { $env:PATH = $script:SavedPath }
+    AfterAll { Remove-Variable -Scope Global -Name HandStubCalls, HandStubRefuse, HandStubCut, HandStubNothing -ErrorAction SilentlyContinue }
+
+    It 'fails at the first queue step by name where tasks-axi is not installed' {
+        $r = New-Root
+        $empty = Join-Path $r.root 'no-tools'
+        New-Item -ItemType Directory -Force -Path $empty | Out-Null
+        $env:PATH = $empty
+        $v = Register-SteadDecision -Key 'k1' -Title 't' -WorkId 'w1' -Decision 'd' -Reasoning 'r' -Basis 'judgement' `
+                 -Root $r.root -FlagPath $r.flag -DataPath $r.data
+        $v.failedAt | Should -Be 'add'
+        $v.error | Should -Be 'tasks-axi is not installed.'
+    }
+
+    It 'fails with the tool''s own words where tasks-axi exits non-zero' {
+        $r = New-Root
+        $bin = Join-Path $r.root 'tools'
+        New-Item -ItemType Directory -Force -Path $bin | Out-Null
+        if ($IsWindows) {
+            Set-Content -LiteralPath (Join-Path $bin 'tasks-axi.cmd') -Value "@echo VALIDATION_ERROR: no such task`r`n@exit /b 1"
+        } else {
+            $sh = Join-Path $bin 'tasks-axi'
+            Set-Content -LiteralPath $sh -Value "#!/bin/sh`necho 'VALIDATION_ERROR: no such task'`nexit 1"
+            & chmod +x $sh
+        }
+        $env:PATH = $bin
+        $v = Register-SteadDecision -Key 'k1' -Title 't' -WorkId 'w1' -Decision 'd' -Reasoning 'r' -Basis 'judgement' `
+                 -Root $r.root -FlagPath $r.flag -DataPath $r.data
+        $v.failedAt | Should -Be 'add'
+        $v.error | Should -BeLike 'tasks-axi add exited 1*VALIDATION_ERROR: no such task*'
+        @($v.ran) | Should -Be @('check')
+    }
+
+    It 'fails at start-review for a helper recorded with no base, guessing none' {
+        $r = New-Root
+        $s = Import-CrewState -Path $r.state
+        Add-CrewWorker -State $s -WorkerId 'w1' -Ticket 'w1' -Kind 'adhoc' -Repo 'acme-api' -Worktree 'C:\copies\w1' `
+            -Branch 'worktree-w1' -Brief (Join-Path $r.data 'w1' 'brief.md') -Base ''
+        Save-CrewState -State $s -Path $r.state
+        Mock -ModuleName HandVerbs Start-ColdReview { throw 'unreachable' }
+        $v = Start-RecordedColdReview -Worker 'w1' -RepoPath $r.repo -DataPath $r.data -StatePath $r.state
+        $v.failedAt | Should -Be 'start-review'
+        $v.error | Should -BeLike '*no base recorded*'
+        Should -Invoke -ModuleName HandVerbs Start-ColdReview -Times 0
+    }
+
+    It 'fails at dispatch where dispatch hands back nothing, and records nothing' {
+        $r = New-Root
+        $global:HandStubNothing = $true
+        Mock -ModuleName HandVerbs Invoke-HandTasksAxi { 'ok' }
+        $v = Start-RecordedWorker -Name 'w1' -RepoPath $r.repo -Kind 'adhoc' -Summary 'a task' `
+                 -DataPath $r.data -StatePath $r.state -FlagPath $r.flag -Root $r.root `
+                 -DispatchScript $script:Stub -WarningAction SilentlyContinue
+        $v.failedAt | Should -Be 'dispatch'
+        $v.error | Should -BeLike '*returned nothing*'
+        Get-Rec $r | Should -BeNullOrEmpty
+        Should -Invoke -ModuleName HandVerbs Invoke-HandTasksAxi -Times 0
+    }
+}
+
+Describe 'a registered project' {
+    # The ordinary real case: the repo is in the registry, so the record carries the project's name
+    # and the brief and the report go to that project's own index.
+    BeforeEach {
+        $global:HandStubCalls  = [System.Collections.Generic.List[object]]::new()
+        $global:HandStubRefuse = ''
+        $global:HandStubCut    = $true
+        $global:HandStubNothing = $false
+        Mock -ModuleName HandVerbs Invoke-HandTasksAxi { 'ok' }
+        Mock -ModuleName HandVerbs Get-HandCommitCount { 0 }
+        Mock -ModuleName HandVerbs Remove-WorkerCopy {
+            [pscustomobject]@{ id = $WorkerId; outcome = 'removed'; removed = @(); kept = @(); reviewer = $null }
+        }
+        $script:R = New-Root
+        New-Item -ItemType Directory -Force -Path $script:R.repo | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:R.data 'projects.md') -Value @(
+            '# Projects', '', '- acme-api [local-only] - a test project', "      path: $($script:R.repo)")
+    }
+    AfterAll { Remove-Variable -Scope Global -Name HandStubCalls, HandStubRefuse, HandStubCut, HandStubNothing -ErrorAction SilentlyContinue }
+
+    It 'records the project name and indexes the brief, then the report, in the project''s own index' {
+        $v = Start-RecordedWorker -Name 'w1' -RepoPath $script:R.repo -Kind 'adhoc' -Summary 'a task' `
+                 -DataPath $script:R.data -StatePath $script:R.state -FlagPath $script:R.flag -Root $script:R.root `
+                 -DispatchScript $script:Stub -WarningAction SilentlyContinue
+        $v.ok | Should -BeTrue
+        (Get-Rec $script:R).repo | Should -Be 'acme-api'
+        $index = Join-Path $script:R.data 'index' 'acme-api.md'
+        (Get-Content -LiteralPath $index -Raw).Contains("brief.md`` - a task") | Should -BeTrue
+
+        $c = Complete-ReadOnlyCloseOut -WorkerId 'w1' -Summary 'found it' -Note 'n' -DataPath $script:R.data `
+                 -StatePath $script:R.state -FlagPath $script:R.flag -Root $script:R.root
+        $c.ok | Should -BeTrue
+        (Get-Content -LiteralPath $index -Raw).Contains("report.md`` - found it") | Should -BeTrue
     }
 }

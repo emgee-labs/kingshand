@@ -379,9 +379,10 @@ function Send-ConfirmedSteer {
 
 # Register and close a decision the Hand answered in the King's stead, as one call, in decree's
 # order: add, hold as captain, block the work item, close with the answered note - then the away
-# journal's decided entry where an away period is open. decree owns the row and why block comes
-# before close; petition owns whether the decision may be answered at all, which the caller has
-# already settled. -Basis is mandatory, as both of those skills require.
+# journal's decided entry where an away period is open. decree owns the row, why block comes before
+# close, and the wording of the hold reason and the closing note composed below - change it there
+# first. petition owns whether the decision may be answered at all, which the caller has already
+# settled. -Basis is mandatory, as both of those skills require.
 #
 # The hold's reason and the closing note are composed here from the caller's words, so the reason
 # always says the Hand is answering in his stead and the note always carries the decision, the

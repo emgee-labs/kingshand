@@ -11902,6 +11902,8 @@ Describe 'the Hand''s short verbs are named where each sequence is spelled out' 
             -Phrase ('**`Register-SteadDecision` in `bin\HandVerbs.psm1` runs the in-stead row as one ' +
                      'call**, in its order, then the away journal''s `decided` entry with its mandatory ' +
                      'basis. It decides nothing: whether the decision may be answered at all is ' +
-                     '`petition`''s, settled before the call.')
+                     '`petition`''s, settled before the call. It is not the wrapper refused above - it adds no ' +
+                     'verb `tasks-axi` lacks, only runs `add`, `hold`, `block` and `done` - and this skill ' +
+                     'still owns the reason and note wording it fills in.')
     }
 }
