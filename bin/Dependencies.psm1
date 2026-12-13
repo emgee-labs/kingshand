@@ -420,20 +420,23 @@ function Get-ReviewGateServiceState {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$GatePath)
 
+    $unknown = { param([string]$Why) [pscustomobject]@{ state = 'unknown'; detail = "``daemon status`` $Why" } }
+
     $a = $null
     try { $a = Invoke-ReviewGateCommand -GatePath $GatePath -Arguments @('daemon', 'status') }
-    catch {
-        return [pscustomobject]@{ state = 'unknown'; detail = "``daemon status`` could not be run - $($_.Exception.Message)" }
-    }
-    if ($a.exit -ne 0) {
-        return [pscustomobject]@{ state = 'unknown'; detail = "``daemon status`` exited $($a.exit) and said $(Format-ReviewGateAnswer $a)" }
-    }
+    catch { return & $unknown "could not be run - $($_.Exception.Message)" }
+    if ($a.exit -ne 0) { return & $unknown "exited $($a.exit) and said $(Format-ReviewGateAnswer $a)" }
+
     $lines = @($a.out)
     if ($lines.Count -eq 1) {
-        if ($lines[0] -match '^(\S+\s+)?daemon running \(pid \d+\)$') { return [pscustomobject]@{ state = 'running'; detail = '' } }
-        if ($lines[0] -match '^(\S+\s+)?daemon not running$')         { return [pscustomobject]@{ state = 'stopped'; detail = '' } }
+        if ($lines[0] -match '^(\S+\s+)?daemon running \(pid \d+\)$') {
+            return [pscustomobject]@{ state = 'running'; detail = '' }
+        }
+        if ($lines[0] -match '^(\S+\s+)?daemon not running$') {
+            return [pscustomobject]@{ state = 'stopped'; detail = '' }
+        }
     }
-    [pscustomobject]@{ state = 'unknown'; detail = "``daemon status`` said $(Format-ReviewGateAnswer $a), which is neither running nor not running" }
+    & $unknown "said $(Format-ReviewGateAnswer $a), which is neither running nor not running"
 }
 
 # Replaces the review gate's binary with its background service stopped, and starts it again after.
@@ -518,8 +521,9 @@ function Invoke-ReviewGateReplacement {
         $again = if ($start.exit -eq 0) { Get-ReviewGateServiceState -GatePath $GatePath } else { $null }
         $out.restarted = ($null -ne $again -and $again.state -eq 'running')
         if (-not $out.restarted) {
-            $why = if ($start.exit -ne 0) { "``daemon start`` exited $($start.exit) and said $(Format-ReviewGateAnswer $start)" }
-                   elseif ($again.state -eq 'stopped') { 'it read as not running afterwards' }
+            $why = if ($start.exit -ne 0) {
+                       "``daemon start`` exited $($start.exit) and said $(Format-ReviewGateAnswer $start)"
+                   } elseif ($again.state -eq 'stopped') { 'it read as not running afterwards' }
                    else { "its state could not be read afterwards - $($again.detail)" }
             $restart = ("its background service was stopped for the replacement and did not start " +
                         "again - $why. Start it with ``no-mistakes daemon start``.")

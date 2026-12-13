@@ -849,8 +849,9 @@ if ($InstallMissing -and ($missing.Count + $optional.Count) -gt 0) {
 #
 #     herdr is never replaced under a running server - Install-Herdr owns that
 #     refusal - and the review gate only with its background service stopped, which
-#     Invoke-ReviewGateReplacement in bin\Dependencies.psm1 owns. A pin that a requested sync could not reach makes this script exit 1,
-#     so `/update` reports it rather than claiming a clean install.
+#     Invoke-ReviewGateReplacement in bin\Dependencies.psm1 owns. A pin that a
+#     requested sync could not reach makes this script exit 1, so `/update` reports
+#     it rather than claiming a clean install.
 # --------------------------------------------------------------------------------
 Write-Step 'Pinned versions'
 
