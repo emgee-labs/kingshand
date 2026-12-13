@@ -28,8 +28,8 @@ Set-StrictMode -Version Latest
 # `paused` is the one stage off that forward line. Suspend-Worker in bin\Teardown.psm1 sets it once
 # a worker is stopped with its copy kept, so a later session reads it as paused rather than dead,
 # and a relaunch moves it back to `dispatched` with Set-CrewRelaunch. A pause does not resolve back
-# to where the worker was - a relaunch starts over - so nothing is lost by it being a stage, and the
-# stage it left is written into its pause record.
+# to where the worker was - a relaunch starts over at `dispatched` - so nothing is lost by it being a
+# stage, and the stage it left is written into its pause record.
 #
 # `reported` means delivered a report, nothing to land: a review-only job or a read-only
 # investigation whose findings have been relayed. It is over, the same as `landed`, and it never
@@ -62,7 +62,8 @@ Set-StrictMode -Version Latest
 #
 # `pane_id` is the herdr pane dispatch started the worker in, absent on records from before it was
 # kept, and `torn_down_at` says its cleanup finished. bin\Teardown.psm1 reads the first and writes
-# the second.
+# the second. `session_id` is the conversation a relaunch picks back up, and the section on the
+# worker's conversation below owns it.
 #
 # STALE RECORDS AND THE ARCHIVE. A record's stage moves only when the Hand moves it, so a worker
 # abandoned at `dispatched` or `ready` reads as unfinished work for ever, and every status read, the
@@ -339,6 +340,186 @@ function Set-CrewRelaunch {
     $rec.dispatched_at = (Get-Date).ToUniversalTime().ToString('o')
     if ($checkout) { $rec.settings_record = $SettingsRecord.Trim() }
     if ($PaneId.Trim()) { $rec.pane_id = $PaneId.Trim() }
+}
+
+# ---------------------------------------------------------------------------------------------
+# THE WORKER'S CONVERSATION, so a relaunch in the same copy picks it back up instead of starting
+# over and paying to read everything again.
+#
+# Claude Code keeps each session's transcript as a JSON lines file named `<session id>.jsonl`, in
+# one folder per working directory under its config directory's `projects` folder: the directory's
+# full path with every character that is not a letter or a digit turned into `-`. A worker's copy
+# is a folder nothing else runs in, so the newest transcript there is the worker's own
+# conversation - six worker copies read on one day held exactly one each, review gate runs
+# included. A checkout worker shares its folder with the King's own sessions, so its newest
+# transcript may not be the worker's, and nothing here offers one for it.
+#
+# The id is taken from the file's content, decoded line by line with ConvertFrom-Json, and must
+# match the file's own name. Anything else - a folder that cannot be listed, a file that cannot be
+# opened, no line carrying an id, an id that is not the file's - reads `unreadable` with the reason,
+# never as an id. No folder or no transcript reads `none`. Either way the relaunch starts fresh,
+# which is what every relaunch did before this existed, so a wrong `none` costs only the re-read.
+#
+# `session_id` on the record is the id last read from the copy - written when a worker is paused
+# and when a relaunch resumes it. Get-WorkerResumeSession prefers the copy's newest transcript over
+# it, because a relaunch that fell back to a fresh start began a newer conversation the record does
+# not name; the record is the fallback where the copy cannot be read and its transcript is still
+# there. Start-WorkerRelaunch in bin\Teardown.psm1 is what acts on the answer.
+# ---------------------------------------------------------------------------------------------
+
+$script:SessionIdPattern = '\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z'
+
+# Claude Code's `projects` folder: under CLAUDE_CONFIG_DIR where that is set, as its own
+# documentation says, and under .claude in the home directory otherwise. Throws where
+# Get-UserHomePath does.
+function Get-ClaudeProjectsRoot {
+    $dir = $env:CLAUDE_CONFIG_DIR
+    if ([string]::IsNullOrWhiteSpace($dir)) { $dir = Join-Path (Get-UserHomePath) '.claude' }
+    Join-Path $dir 'projects'
+}
+
+# The folder Claude Code keeps one working directory's transcripts in.
+function Get-WorkerTranscriptFolder {
+    param([Parameter(Mandatory)][string]$Copy, [Parameter(Mandatory)][string]$ProjectsRoot)
+    Join-Path $ProjectsRoot ($Copy.TrimEnd('\', '/') -replace '[^A-Za-z0-9]', '-')
+}
+
+# The session id of the newest transcript in one copy's transcript folder:
+#
+#   .status      found | none | unreadable - exactly these three
+#   .sessionId   the id, and '' unless found
+#   .transcript  the file it came from, and '' unless found
+#   .detail      what was read, or why nothing was
+#
+# -ProjectsRoot defaults to Claude Code's own; tests point it elsewhere. Never throws.
+function Read-WorkerSessionId {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Copy,
+        [string]$ProjectsRoot = ''
+    )
+
+    $answer = {
+        param($status, $detail, $id = '', $file = '')
+        [pscustomobject]@{ status = $status; sessionId = $id; transcript = $file; detail = $detail }
+    }
+
+    try {
+        if (-not $ProjectsRoot) { $ProjectsRoot = Get-ClaudeProjectsRoot }
+    } catch {
+        return & $answer 'unreadable' "where Claude Code keeps transcripts could not be read - $($_.Exception.Message)"
+    }
+    $folder = Get-WorkerTranscriptFolder -Copy $Copy -ProjectsRoot $ProjectsRoot
+    if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+        return & $answer 'none' "no transcript folder exists for the copy at $folder"
+    }
+    try {
+        $files = @(Get-ChildItem -LiteralPath $folder -Filter '*.jsonl' -File -ErrorAction Stop |
+                   Sort-Object LastWriteTimeUtc -Descending)
+    } catch {
+        return & $answer 'unreadable' "the transcript folder $folder could not be listed - $($_.Exception.Message)"
+    }
+    if ($files.Count -eq 0) { return & $answer 'none' "the transcript folder $folder holds no transcript" }
+
+    $newest = $files[0]
+    $id = ''
+    try {
+        # Shared read and write: a live worker is still appending to this file.
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $stream = [System.IO.FileStream]::new($newest.FullName, [System.IO.FileMode]::Open,
+                                              [System.IO.FileAccess]::Read, $share)
+        $reader = [System.IO.StreamReader]::new($stream)
+        try {
+            while ($null -ne ($line = $reader.ReadLine())) {
+                if (-not $line.Trim()) { continue }
+                $entry = $null
+                try { $entry = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+                if ($entry -isnot [pscustomobject]) { continue }
+                if ($entry.PSObject.Properties.Name -notcontains 'sessionId') { continue }
+                $id = "$($entry.sessionId)"
+                break
+            }
+        } finally {
+            $reader.Dispose()
+        }
+    } catch {
+        return & $answer 'unreadable' "the transcript $($newest.FullName) could not be read - $($_.Exception.Message)"
+    }
+
+    if (-not $id) {
+        return & $answer 'unreadable' "the transcript $($newest.FullName) carries no session id on any line"
+    }
+    if ($id -notmatch $script:SessionIdPattern -or $id -ne $newest.BaseName) {
+        return & $answer 'unreadable' ("the transcript $($newest.FullName) names session '$id', which is not " +
+                                       'the id it is filed under')
+    }
+    & $answer 'found' "the newest transcript in the copy is session $id" $id $newest.FullName
+}
+
+# Records the conversation a relaunch should pick back up. Refuses anything that is not a session
+# id, because the id is typed into a worker as `/resume <id>`.
+function Set-CrewSessionId {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$State,
+        [Parameter(Mandatory)][string]$WorkerId,
+        [Parameter(Mandatory)][string]$SessionId
+    )
+
+    if (-not $State.workers.ContainsKey($WorkerId)) { throw "Worker '$WorkerId' not found." }
+    if ($SessionId -notmatch $script:SessionIdPattern) {
+        throw "'$SessionId' is not a session id, so it was not recorded for worker '$WorkerId'."
+    }
+    $State.workers[$WorkerId].session_id = $SessionId
+}
+
+# Whether a relaunch of one worker in its own copy resumes a conversation, and which:
+#
+#   .resume     true when there is a transcript to resume
+#   .sessionId  the id to send as `/resume <id>`, and '' unless .resume
+#   .source     copy (its newest transcript) | record (session_id, transcript still there) | ''
+#   .detail     why, in one line - what the relaunch's result says
+#
+# The order and the reasons are the section above's. Throws only for a worker crew.json does not
+# know.
+function Get-WorkerResumeSession {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$State,
+        [Parameter(Mandatory)][string]$WorkerId,
+        [string]$ProjectsRoot = ''
+    )
+
+    if (-not $State.workers.ContainsKey($WorkerId)) { throw "Worker '$WorkerId' not found." }
+    $rec = $State.workers[$WorkerId]
+    $answer = {
+        param($resume, $id, $source, $detail)
+        [pscustomobject]@{ resume = $resume; sessionId = $id; source = $source; detail = $detail }
+    }
+
+    if ($rec.ContainsKey('checkout') -and $rec.checkout -eq $true) {
+        return & $answer $false '' '' ('it runs in the project''s own checkout, whose newest transcript ' +
+                                       'may be another session''s, so it starts fresh')
+    }
+
+    $read = Read-WorkerSessionId -Copy "$($rec.worktree)" -ProjectsRoot $ProjectsRoot
+    if ($read.status -eq 'found') {
+        return & $answer $true $read.sessionId 'copy' "resuming session $($read.sessionId), the newest in its copy"
+    }
+
+    $recorded = if ($rec.ContainsKey('session_id')) { "$($rec.session_id)" } else { '' }
+    if ($recorded -match $script:SessionIdPattern) {
+        try {
+            $root = if ($ProjectsRoot) { $ProjectsRoot } else { Get-ClaudeProjectsRoot }
+            $file = Join-Path (Get-WorkerTranscriptFolder -Copy "$($rec.worktree)" -ProjectsRoot $root) "$recorded.jsonl"
+            if (Test-Path -LiteralPath $file -PathType Leaf) {
+                return & $answer $true $recorded 'record' ("resuming recorded session $recorded, whose transcript " +
+                                                           "is still there ($($read.detail))")
+            }
+        } catch { }
+        return & $answer $false '' '' "starting fresh: recorded session $recorded has no transcript left, and $($read.detail)"
+    }
+    & $answer $false '' '' "starting fresh: $($read.detail)"
 }
 
 function Set-CrewWaitingOn {
@@ -713,4 +894,5 @@ function Move-CrewToArchive {
 Export-ModuleMember -Function New-CrewState, Add-CrewWorker, Set-CrewStage, Test-CrewStageOver, Set-CrewWaitingOn,
                               Get-CrewWorker, Get-CrewByStage, Save-CrewState, Import-CrewState,
                               Add-CrewItem, Get-CrewItems, Set-CrewRelaunch, Set-CrewTornDown,
-                              Get-CrewStale, Move-CrewToArchive, Get-CrewArchivePath, Import-CrewArchive
+                              Get-CrewStale, Move-CrewToArchive, Get-CrewArchivePath, Import-CrewArchive,
+                              Read-WorkerSessionId, Set-CrewSessionId, Get-WorkerResumeSession

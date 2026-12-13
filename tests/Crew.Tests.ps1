@@ -114,6 +114,151 @@ Describe 'Set-CrewRelaunch - the recorded base on a re-dispatch' {
     }
 }
 
+Describe 'the worker''s conversation - Read-WorkerSessionId, Set-CrewSessionId, Get-WorkerResumeSession' {
+    BeforeAll {
+        $script:IdA = '11111111-2222-4333-8444-555555555555'
+        $script:IdB = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+
+        # One transcript, as Claude Code files it: <id>.jsonl in the copy's folder, the copy's path
+        # with every character that is not a letter or a digit turned into '-'.
+        function New-Transcript {
+            param([string]$Root, [string]$Copy, [string]$Name, [string[]]$Lines, [int]$AgeMinutes = 0)
+            $folder = Join-Path $Root ($Copy -replace '[^A-Za-z0-9]', '-')
+            New-Item -ItemType Directory -Force -Path $folder | Out-Null
+            $file = Join-Path $folder "$Name.jsonl"
+            Set-Content -LiteralPath $file -Value $Lines
+            (Get-Item -LiteralPath $file).LastWriteTimeUtc = (Get-Date).ToUniversalTime().AddMinutes(-$AgeMinutes)
+            $file
+        }
+        function New-Line { param([string]$Id) "{`"type`":`"user`",`"sessionId`":`"$Id`"}" }
+    }
+
+    BeforeEach {
+        $script:Root = Join-Path $TestDrive ([guid]::NewGuid().ToString('n'))
+        New-Item -ItemType Directory -Path $script:Root | Out-Null
+        $script:Copy = 'C:\wt\T-2002'
+        $script:s = New-CrewState
+        Add-CrewWorker -State $script:s -WorkerId 'T-2002' -Ticket 'T-2002' -Kind 'ticket' `
+                       -Repo 'acme-api' -Worktree $script:Copy -Branch 'worktree-T-2002' -Brief 'f'
+    }
+
+    It 'reads the newest transcript''s id from its content, skipping lines that are not an entry' {
+        $null = New-Transcript $script:Root $script:Copy $script:IdA @((New-Line $script:IdA)) -AgeMinutes 30
+        $file = New-Transcript $script:Root $script:Copy $script:IdB @('', 'not json', '"a string"',
+                    '{"type":"mode"}', (New-Line $script:IdB))
+        $r = Read-WorkerSessionId -Copy $script:Copy -ProjectsRoot $script:Root
+        $r.status     | Should -Be 'found'
+        $r.sessionId  | Should -Be $script:IdB
+        $r.transcript | Should -Be $file
+        (Split-Path (Split-Path $file -Parent) -Leaf) | Should -Be 'C--wt-T-2002'
+    }
+
+    It 'reads Claude Code''s own folder when no root is passed, under CLAUDE_CONFIG_DIR' {
+        $saved = $env:CLAUDE_CONFIG_DIR
+        try {
+            $env:CLAUDE_CONFIG_DIR = $script:Root
+            $null = New-Transcript (Join-Path $script:Root 'projects') $script:Copy $script:IdA @((New-Line $script:IdA))
+            (Read-WorkerSessionId -Copy $script:Copy).sessionId | Should -Be $script:IdA
+        } finally { $env:CLAUDE_CONFIG_DIR = $saved }
+    }
+
+    It 'answers none for a copy with no transcript folder, or a folder with no transcript' {
+        (Read-WorkerSessionId -Copy $script:Copy -ProjectsRoot $script:Root).status | Should -Be 'none'
+        New-Item -ItemType Directory -Path (Join-Path $script:Root 'C--wt-T-2002') | Out-Null
+        $r = Read-WorkerSessionId -Copy $script:Copy -ProjectsRoot $script:Root
+        $r.status    | Should -Be 'none'
+        $r.sessionId | Should -Be ''
+    }
+
+    It 'answers unreadable, never an id, for a transcript with no id on any line' {
+        $null = New-Transcript $script:Root $script:Copy $script:IdA @('{"type":"mode"}', 'garbage')
+        $r = Read-WorkerSessionId -Copy $script:Copy -ProjectsRoot $script:Root
+        $r.status    | Should -Be 'unreadable'
+        $r.sessionId | Should -Be ''
+        $r.detail    | Should -BeLike '*carries no session id*'
+    }
+
+    It 'answers unreadable for an id that is not the one the file is filed under' {
+        $null = New-Transcript $script:Root $script:Copy $script:IdA @((New-Line $script:IdB))
+        $r = Read-WorkerSessionId -Copy $script:Copy -ProjectsRoot $script:Root
+        $r.status    | Should -Be 'unreadable'
+        $r.sessionId | Should -Be ''
+        $r.detail    | Should -BeLike "*names session '$($script:IdB)'*"
+    }
+
+    It 'answers unreadable for a transcript that cannot be opened' {
+        $file = New-Transcript $script:Root $script:Copy $script:IdA @((New-Line $script:IdA))
+        $lock = [System.IO.File]::Open($file, 'Open', 'Read', 'None')
+        try {
+            $r = Read-WorkerSessionId -Copy $script:Copy -ProjectsRoot $script:Root
+            $r.status    | Should -Be 'unreadable'
+            $r.sessionId | Should -Be ''
+            $r.detail    | Should -BeLike '*could not be read*'
+        } finally { $lock.Dispose() }
+    }
+
+    It 'answers unreadable when there is no home to find Claude Code''s folder under' {
+        $saved = @{ c = $env:CLAUDE_CONFIG_DIR; u = $env:USERPROFILE; h = $env:HOME }
+        try {
+            $env:CLAUDE_CONFIG_DIR = ''; $env:USERPROFILE = ''; $env:HOME = ''
+            $r = Read-WorkerSessionId -Copy $script:Copy
+            $r.status | Should -Be 'unreadable'
+            $r.detail | Should -BeLike '*where Claude Code keeps transcripts could not be read*'
+        } finally { $env:CLAUDE_CONFIG_DIR = $saved.c; $env:USERPROFILE = $saved.u; $env:HOME = $saved.h }
+    }
+
+    It 'records a session id and refuses anything that is not one' {
+        Set-CrewSessionId -State $script:s -WorkerId 'T-2002' -SessionId $script:IdA
+        $script:s.workers['T-2002'].session_id | Should -Be $script:IdA
+        { Set-CrewSessionId -State $script:s -WorkerId 'T-2002' -SessionId "$($script:IdA) and more" } |
+            Should -Throw '*is not a session id*'
+        $script:s.workers['T-2002'].session_id | Should -Be $script:IdA
+    }
+
+    It 'resumes the copy''s newest transcript ahead of the recorded id' {
+        Set-CrewSessionId -State $script:s -WorkerId 'T-2002' -SessionId $script:IdA
+        $null = New-Transcript $script:Root $script:Copy $script:IdA @((New-Line $script:IdA)) -AgeMinutes 30
+        $null = New-Transcript $script:Root $script:Copy $script:IdB @((New-Line $script:IdB))
+        $r = Get-WorkerResumeSession -State $script:s -WorkerId 'T-2002' -ProjectsRoot $script:Root
+        $r.resume    | Should -BeTrue
+        $r.sessionId | Should -Be $script:IdB
+        $r.source    | Should -Be 'copy'
+    }
+
+    It 'falls back to the recorded id while its transcript is there and the newest cannot be read' {
+        Set-CrewSessionId -State $script:s -WorkerId 'T-2002' -SessionId $script:IdA
+        $null = New-Transcript $script:Root $script:Copy $script:IdA @((New-Line $script:IdA)) -AgeMinutes 30
+        $null = New-Transcript $script:Root $script:Copy $script:IdB @('garbage')
+        $r = Get-WorkerResumeSession -State $script:s -WorkerId 'T-2002' -ProjectsRoot $script:Root
+        $r.resume    | Should -BeTrue
+        $r.sessionId | Should -Be $script:IdA
+        $r.source    | Should -Be 'record'
+    }
+
+    It 'starts fresh when the recorded id''s transcript is gone, saying so' {
+        Set-CrewSessionId -State $script:s -WorkerId 'T-2002' -SessionId $script:IdA
+        $r = Get-WorkerResumeSession -State $script:s -WorkerId 'T-2002' -ProjectsRoot $script:Root
+        $r.resume    | Should -BeFalse
+        $r.sessionId | Should -Be ''
+        $r.detail    | Should -BeLike "*recorded session $($script:IdA) has no transcript left*"
+    }
+
+    It 'starts fresh with nothing recorded and nothing in the copy' {
+        $r = Get-WorkerResumeSession -State $script:s -WorkerId 'T-2002' -ProjectsRoot $script:Root
+        $r.resume | Should -BeFalse
+        $r.detail | Should -BeLike 'starting fresh: no transcript folder*'
+    }
+
+    It 'never offers a checkout worker''s newest transcript, which may be another session''s' {
+        Add-CrewWorker -State $script:s -WorkerId 'T-2003' -Ticket 'T-2003' -Kind 'ticket' -Repo 'acme-api' `
+                       -Worktree 'C:\repo' -Branch 'b' -Brief 'f' -InCheckout -SettingsRecord 'r'
+        $null = New-Transcript $script:Root 'C:\repo' $script:IdA @((New-Line $script:IdA))
+        $r = Get-WorkerResumeSession -State $script:s -WorkerId 'T-2003' -ProjectsRoot $script:Root
+        $r.resume | Should -BeFalse
+        $r.detail | Should -BeLike '*own checkout*'
+    }
+}
+
 Describe 'Set-CrewStage' {
     BeforeEach {
         $script:s = New-CrewState

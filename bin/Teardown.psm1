@@ -1330,30 +1330,121 @@ function Format-PauseGateReached {
     $parts -join '; '
 }
 
-# The one PowerShell line that starts a paused worker again in its kept copy: herdr's server, a fresh
-# pane at the copy, the worker started in it, a prompt pointing it at its brief and its pause record,
-# and the crew record moved back to `dispatched` the way rally re-records a relaunch. A worker that
-# did not start, sits on a prompt, or bounced the prompt throws before the record moves, as dispatch
-# does.
+# The one PowerShell line that starts a paused worker again in its kept copy, with a prompt pointing
+# it at its brief and its pause record. Start-WorkerRelaunch below does the work and owns the rule.
 function Format-PauseResumeCommand {
-    param([string]$WorkerId, [string]$Copy, [string]$Branch, [string]$Base, [string]$Brief,
-          [string]$RecordPath, [string]$StatePath)
+    param([string]$WorkerId, [string]$Brief, [string]$RecordPath, [string]$StatePath)
 
     $q = { param($s) "'" + ("$s" -replace "'", "''") + "'" }
     $prompt = ("You were paused and are now started again in the same copy, on the same branch. " +
                "Read your brief at $Brief and anything dispatch wrote beside it, then the pause " +
                "record at $RecordPath, which says where the work stood. Carry on from there. The " +
                'earlier review gate run was ended, so start a fresh one when you reach the gate.')
-    $id = & $q $WorkerId
-    $state = & $q $StatePath
-    ("Import-Module $(& $q (Join-Path $PSScriptRoot 'Herdr.psm1')), $(& $q (Join-Path $PSScriptRoot 'Crew.psm1')); " +
-     "Start-HerdrServer; `$p = New-HerdrPane -Cwd $(& $q $Copy); " +
-     "if (-not (Start-HerdrAgent -Name $id -PaneId `$p)) { throw `"herdr started no worker in pane `$p`" }; " +
-     "if ((Get-HerdrAgentState -Name $id) -eq 'blocked') { throw `"the worker is blocked on a prompt in pane `$p - read it before answering`" }; " +
-     "`$r = Send-HerdrPrompt -Name $id -Text $(& $q $prompt); " +
-     "if (`$r -and `$r.PSObject.Properties.Name -contains 'blocked') { throw `"the worker did not take its prompt - it is blocked in pane `$p`" }; " +
-     "`$s = Import-CrewState -Path $state; Set-CrewRelaunch -State `$s -WorkerId $id " +
-     "-Worktree $(& $q $Copy) -Branch $(& $q $Branch) -Base $(& $q $Base); Save-CrewState -State `$s -Path $state")
+    ("Import-Module $(& $q (Join-Path $PSScriptRoot 'Teardown.psm1')); " +
+     "Start-WorkerRelaunch -WorkerId $(& $q $WorkerId) -StatePath $(& $q $StatePath) -Prompt $(& $q $prompt)")
+}
+
+# Starts a recorded worker again in its own kept copy - after a pause, or as `rally`'s relaunch - and
+# picks its old conversation back up where it can, so it does not pay to read everything again.
+#
+# THE ORDER, and each step throws naming the pane where it fails, with the record unchanged:
+#
+#   1. The record and its copy on disk. A checkout worker is refused - `fief` relaunches that one -
+#      and so is a worker whose cleanup ran or whose copy is gone, which needs a fresh dispatch.
+#   2. Get-WorkerResumeSession in Crew.psm1 says whether there is a conversation to resume and
+#      which; that module's section on the worker's conversation owns how it is chosen.
+#   3. herdr's server, a fresh pane at the copy, and the worker started in it. A worker sitting on
+#      a prompt is not given anything.
+#   4. Only where there is one to resume: `/resume <session id>` as its first prompt, waited on
+#      until the worker settles. It cannot be passed as `--resume`, because Start-HerdrAgent passes
+#      no arguments. Tried by hand: it resumes with no picker, and the worker remembered what it had
+#      been told; an id with no transcript printed `not found` and opened nothing either. A worker
+#      that sits on a prompt afterwards is not answered - read it first.
+#   5. The prompt, exactly as a fresh start sends it. A resumed worker reads it as its next turn; a
+#      resume that did not take leaves a fresh conversation, and the prompt is written to stand on
+#      its own there - so the one prompt serves both.
+#   6. The crew record, read again: moved back to `dispatched` with Set-CrewRelaunch, and the
+#      session id that was resumed recorded with Set-CrewSessionId.
+#
+#   .id         the worker
+#   .paneId     the pane it now runs in
+#   .start      resumed - `/resume` was sent for a transcript that exists; fresh - it was not
+#   .sessionId  the id resumed, or ''
+#   .detail     Get-WorkerResumeSession's reason, which is what says why it is one or the other
+#
+# Arm its watch afterwards, as for any dispatch.
+function Start-WorkerRelaunch {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$WorkerId,
+        # The worker's first prompt, as a fresh start would get it.
+        [Parameter(Mandatory)][string]$Prompt,
+        # The crew record. Every real caller takes the installation's own; tests point it elsewhere.
+        [string]$StatePath = (Get-TeardownDefaultPath 'state\crew.json'),
+        # Claude Code's transcript folder, passed through to Get-WorkerResumeSession; '' is its own.
+        [string]$ProjectsRoot = '',
+        # How long the worker gets to settle after `/resume` before this stops, naming the pane.
+        [int]$ResumeTimeoutMs = 120000
+    )
+
+    $state = Import-CrewState -Path $StatePath
+    $rec = Get-CrewWorker -State $state -WorkerId $WorkerId
+    if (-not $rec) { throw "Worker '$WorkerId' is not in $StatePath, so there is nothing recorded to relaunch." }
+    if ((Get-TeardownField $rec 'checkout') -eq $true) {
+        throw ("Worker '$WorkerId' runs in the project's own checkout, so it is not relaunched here - " +
+               '`fief` relaunches that worker. Nothing was started.')
+    }
+    if (Get-TeardownField $rec 'torn_down_at') {
+        throw "Worker '$WorkerId' was already cleaned up, so it has no copy to start in. Dispatch it afresh. Nothing was started."
+    }
+    $copy = "$($rec.worktree)"
+    if (-not $copy -or -not (Test-Path -LiteralPath $copy -PathType Container)) {
+        throw "Worker '$WorkerId' has no copy on disk at '$copy'. Dispatch it afresh. Nothing was started."
+    }
+    $branch = "$($rec.branch)"
+
+    $plan = Get-WorkerResumeSession -State $state -WorkerId $WorkerId -ProjectsRoot $ProjectsRoot
+
+    Start-HerdrServer
+    $p = New-HerdrPane -Cwd $copy
+    if (-not (Start-HerdrAgent -Name $WorkerId -PaneId $p)) {
+        throw "herdr started no worker in pane $p. The record is unchanged."
+    }
+    if ((Get-HerdrAgentState -Name $WorkerId) -eq 'blocked') {
+        throw "the worker is blocked on a prompt in pane $p - read it before answering. The record is unchanged."
+    }
+
+    if ($plan.resume) {
+        try {
+            $r = Send-HerdrPrompt -Name $WorkerId -Text "/resume $($plan.sessionId)" -Wait -TimeoutMs $ResumeTimeoutMs
+        } catch {
+            throw ("the worker in pane $p did not settle after /resume $($plan.sessionId) - " +
+                   "$($_.Exception.Message). Read it before sending anything. The record is unchanged.")
+        }
+        if (($r -and $r.PSObject.Properties.Name -contains 'blocked') -or
+            (Get-HerdrAgentState -Name $WorkerId) -eq 'blocked') {
+            throw ("the worker is blocked on a prompt in pane $p after /resume $($plan.sessionId) - read it " +
+                   'before answering; nothing was answered. The record is unchanged.')
+        }
+    }
+
+    $r = Send-HerdrPrompt -Name $WorkerId -Text $Prompt
+    if ($r -and $r.PSObject.Properties.Name -contains 'blocked') {
+        throw "the worker did not take its prompt - it is blocked in pane $p. The record is unchanged."
+    }
+
+    $state = Import-CrewState -Path $StatePath
+    Set-CrewRelaunch -State $state -WorkerId $WorkerId -Worktree $copy -Branch $branch -PaneId $p
+    if ($plan.resume) { Set-CrewSessionId -State $state -WorkerId $WorkerId -SessionId $plan.sessionId }
+    Save-CrewState -State $state -Path $StatePath
+
+    [pscustomobject]@{
+        id        = $WorkerId
+        paneId    = $p
+        start     = if ($plan.resume) { 'resumed' } else { 'fresh' }
+        sessionId = $plan.sessionId
+        detail    = $plan.detail
+    }
 }
 
 # Pauses one recorded worker: ends its review gate run, brings the gate's commits back to its
@@ -1388,9 +1479,10 @@ function Format-PauseResumeCommand {
 #            a menu, a permission prompt, folder trust, or nothing - stops the pause with the screen
 #            quoted, nothing closed and nothing sent.
 #   pane     Steps 4 and 5 of cleanup, shared with it: every pane in the copy and the recorded one.
-#   record   data\<id>\pause.md - branch, head, what the gate had reached, uncommitted files and the
-#            one command to resume - written and indexed in one call, and the crew stage set to
-#            `paused`.
+#   record   data\<id>\pause.md - branch, head, what the gate had reached, the conversation the
+#            resume picks back up, uncommitted files and the one command to resume - written and
+#            indexed in one call, the crew stage set to `paused`, and the session id recorded where
+#            one was read.
 #
 # THE COPY AND THE BRANCH ARE NEVER REMOVED, by anything here. Removing them stays Remove-WorkerCopy's
 # alone, with its own refusals.
@@ -1414,7 +1506,9 @@ function Suspend-Worker {
         # The crew record and the data root. Every real caller takes the installation's own; tests
         # point them elsewhere.
         [string]$StatePath = (Get-TeardownDefaultPath 'state\crew.json'),
-        [string]$DataPath  = (Get-TeardownDefaultPath 'data')
+        [string]$DataPath  = (Get-TeardownDefaultPath 'data'),
+        # Claude Code's transcript folder, where the worker's session id is read; '' is its own.
+        [string]$ProjectsRoot = ''
     )
 
     $state = Import-CrewState -Path $StatePath
@@ -1625,8 +1719,12 @@ function Suspend-Worker {
 
     $uncommitted = if ($status.text) { @('```', $status.text, '```') } else { @('None.') }
     $onBranch = if ($onto.text) { $onto.text } else { 'none - its HEAD is detached' }
-    $resume = Format-PauseResumeCommand -WorkerId $WorkerId -Copy $copy -Branch $branch `
-                  -Base "$(Get-TeardownField $rec 'base')" -Brief "$($rec.brief)" -RecordPath $recordPath -StatePath $StatePath
+    $resume = Format-PauseResumeCommand -WorkerId $WorkerId -Brief "$($rec.brief)" -RecordPath $recordPath -StatePath $StatePath
+    # Its conversation, read now that it has stopped writing to it, so the resume can pick it up.
+    $session = Read-WorkerSessionId -Copy $copy -ProjectsRoot $ProjectsRoot
+    $sessionLine = if ($session.status -eq 'found') {
+                       "$($session.sessionId) - the resume picks this conversation back up while its transcript is there"
+                   } else { "none to resume, so the resume starts fresh ($($session.status): $($session.detail))" }
     $lines = @(
         (Get-PauseRecordHeading -WorkerId $WorkerId),
         '',
@@ -1640,6 +1738,7 @@ function Suspend-Worker {
         "- Review gate: $reached",
         "- Gate commits: $custodyNote",
         "- Worker: $(($steps | Where-Object { $_.step -eq 'stop' } | ForEach-Object { $_.detail }) -join '; ')",
+        "- Conversation: $sessionLine",
         '',
         '## Uncommitted files',
         ''
@@ -1660,6 +1759,7 @@ function Suspend-Worker {
         return & $stopAt 'record' "the worker is stopped and its copy kept, but the pause record could not be written - $($_.Exception.Message)"
     }
     Set-CrewStage -State $state -WorkerId $WorkerId -Stage 'paused'
+    if ($session.status -eq 'found') { Set-CrewSessionId -State $state -WorkerId $WorkerId -SessionId $session.sessionId }
     Save-CrewState -State $state -Path $StatePath
     & $done 'record' "wrote $recordPath and set the stage to paused"
 
@@ -1670,4 +1770,5 @@ function Suspend-Worker {
 }
 
 Export-ModuleMember -Function Remove-WorkerCopy, Remove-ColdReviewer, Get-WorkerLeftovers,
-                              Format-WorkerLeftovers, Invoke-WorkerSweep, Suspend-Worker
+                              Format-WorkerLeftovers, Invoke-WorkerSweep, Suspend-Worker,
+                              Start-WorkerRelaunch

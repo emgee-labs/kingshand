@@ -2036,6 +2036,19 @@ Describe 'rally states what steering can and cannot do, and protects unlanded wo
             Should -BeFalse -Because 'the reversibility test is stated once, in petition'
     }
 
+    It 'relaunches in the same copy, resuming the old conversation where its transcript is there' {
+        $text = Get-DocText $script:StuckMd
+        Assert-Phrase -Text $text -Where 'the relaunch step' `
+            -Phrase ('**It picks the worker''s old conversation back up with `/resume` when that ' +
+                     'conversation''s transcript is still there, and starts fresh otherwise; its ' +
+                     '`start` says which.**')
+        Assert-Phrase -Text $text -Where 'the relaunch step' `
+            -Phrase ('Where the copy is gone, dispatch a fresh one through the normal `muster` path ' +
+                     'instead.')
+        @(Get-CodeFence $script:StuckMd | Where-Object { $_.Contains('Start-WorkerRelaunch -WorkerId "<worker id>"') }).Count |
+            Should -Be 1 -Because 'the relaunch step hands the reader the relaunch call itself'
+    }
+
     It 'warns that removing the worktree destroys the work, and gives the safe order' {
         $text = Get-DocText $script:StuckMd
         Assert-Phrase -Text $text -Where 'the removal hazard' `
