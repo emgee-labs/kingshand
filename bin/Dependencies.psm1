@@ -22,6 +22,9 @@ Set-StrictMode -Version Latest
 #   Get-DependencyPinReport   pinned against latest published, for the maintainers' weekly refresh
 #   Get-DependencySyncCommand the command that moves one dependency to its pin
 #
+# One step does write: Invoke-ReviewGateReplacement, which replaces the review gate's binary with
+# its background service stopped. Its section below owns how.
+#
 # EVERY VERSION IS READ FROM THE TOOL THAT OWNS IT, and an answer that could not be read stays
 # unreadable. An installed version comes from npm's own JSON, herdr's own `status --json`, or the one
 # version line no-mistakes and Claude Code print; a published one from npm's registry, herdr's
@@ -357,6 +360,177 @@ function Test-HerdrReplaceable {
     }
 }
 
+# ---------------------------------------------------------------------------------------------
+# THE REVIEW GATE'S BACKGROUND SERVICE. The gate runs a service that holds its own binary open, so
+# a copy cannot be replaced under it - measured on 2026-11-16, when a sync could not install a new
+# gate for exactly that reason. Invoke-ReviewGateReplacement is the one step that stops it, lets the
+# binary be replaced, and starts it again; install.ps1's review gate install is its one caller, and
+# `/update` reaches it through `install.ps1 -SyncPins`.
+#
+# EVERY STOP AND START GOES THROUGH THE GATE'S OWN COMMAND - `daemon stop`, `daemon status`,
+# `daemon start` - and no process is ever killed by name. `daemon stop` is run WITHOUT `--force`,
+# so the gate itself refuses while any of its runs is in progress on this machine, and its own words
+# naming those runs are what the refusal relays. Stopping under a live run would break that run.
+# ---------------------------------------------------------------------------------------------
+
+# One gate command's answer: .exit, .out (stdout lines, trimmed, blanks dropped) and .err (stderr).
+# The narrow reader the functions below decide on, separate so a test can stand in for the gate.
+# The update check is switched off for the call, so a notice about a newer gate never lands in an
+# answer that is read for its shape.
+function Invoke-ReviewGateCommand {
+    param(
+        [Parameter(Mandatory)][string]$GatePath,
+        [Parameter(Mandatory)][string[]]$Arguments
+    )
+
+    $PSNativeCommandUseErrorActionPreference = $false
+    $errFile = [IO.Path]::GetTempFileName()
+    $before  = $env:NO_MISTAKES_NO_UPDATE_CHECK
+    try {
+        $env:NO_MISTAKES_NO_UPDATE_CHECK = '1'
+        $out  = @(& $GatePath @Arguments 2>$errFile | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        $code = $LASTEXITCODE
+        $global:LASTEXITCODE = 0
+        $err  = (Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue)
+        [pscustomobject]@{ exit = $code; out = $out; err = "$err".Trim() }
+    } finally {
+        $env:NO_MISTAKES_NO_UPDATE_CHECK = $before
+        Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Everything a gate command said, as one line for a message a person reads.
+function Format-ReviewGateAnswer {
+    param([Parameter(Mandatory)]$Answer)
+    $all = @($Answer.out) + @($Answer.err) | Where-Object { $_ }
+    $text = (($all -join ' ') -replace '\s+', ' ').Trim()
+    if ($text) { $text } else { 'nothing' }
+}
+
+# Whether the gate's background service is running, asked of the gate's own `daemon status`:
+#
+#   .state   running | stopped | unknown
+#   .detail  why it is unknown, empty otherwise
+#
+# The answer is one line of a closed pair - a status mark, then `daemon running (pid <n>)` or
+# `daemon not running` - and both ends are anchored. Anything else, a non-zero exit, or no gate at
+# the path reads as unknown with what it did say, never as stopped: "could not tell" is not
+# "nothing is running".
+function Get-ReviewGateServiceState {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$GatePath)
+
+    $a = $null
+    try { $a = Invoke-ReviewGateCommand -GatePath $GatePath -Arguments @('daemon', 'status') }
+    catch {
+        return [pscustomobject]@{ state = 'unknown'; detail = "``daemon status`` could not be run - $($_.Exception.Message)" }
+    }
+    if ($a.exit -ne 0) {
+        return [pscustomobject]@{ state = 'unknown'; detail = "``daemon status`` exited $($a.exit) and said $(Format-ReviewGateAnswer $a)" }
+    }
+    $lines = @($a.out)
+    if ($lines.Count -eq 1) {
+        if ($lines[0] -match '^(\S+\s+)?daemon running \(pid \d+\)$') { return [pscustomobject]@{ state = 'running'; detail = '' } }
+        if ($lines[0] -match '^(\S+\s+)?daemon not running$')         { return [pscustomobject]@{ state = 'stopped'; detail = '' } }
+    }
+    [pscustomobject]@{ state = 'unknown'; detail = "``daemon status`` said $(Format-ReviewGateAnswer $a), which is neither running nor not running" }
+}
+
+# Replaces the review gate's binary with its background service stopped, and starts it again after.
+#
+#   -GatePath  the installed binary - the one asked to stop and start its service, and the one
+#              -Replace overwrites. Where there is none yet nothing can hold it, and nothing is
+#              stopped or started.
+#   -Replace   writes the new binary; returns $true when it did. It runs only once the service is
+#              confirmed stopped, and in the caller's own scope, so it reports its own failures.
+#
+#   .ok         the binary was replaced, and a service this stopped is running again
+#   .attempted  whether -Replace ran at all; $false means the step refused before writing anything
+#   .replaced   whether -Replace ran and returned $true
+#   .stopped    whether this stopped a running service
+#   .restarted  $true when a service this stopped is running again, $false when it is not, $null
+#               when nothing was stopped
+#   .reason     why not .ok, in words a person can act on; empty when .ok
+#
+# A service that cannot be stopped, or whose state cannot be read, stops the step before anything
+# is written, so a file held open is never overwritten and no binary is left half-installed. One
+# this stopped is started again whether or not the replacement worked. A service that was not
+# running is left not running.
+function Invoke-ReviewGateReplacement {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$GatePath,
+        [Parameter(Mandatory)][scriptblock]$Replace
+    )
+
+    $out = [ordered]@{
+        ok = $false; attempted = $false; replaced = $false; stopped = $false; restarted = $null; reason = ''
+    }
+    $retry = Get-InstallerCommand '-SyncPins'
+
+    if (Test-Path -LiteralPath $GatePath -PathType Leaf) {
+        $before = Get-ReviewGateServiceState -GatePath $GatePath
+        if ($before.state -eq 'unknown') {
+            $out.reason = ("whether the review gate's background service is running could not be " +
+                           "read - $($before.detail). Nothing was replaced, because a binary its " +
+                           'service holds open cannot be. Check it with `no-mistakes daemon status`, ' +
+                           "then run $retry.")
+            return [pscustomobject]$out
+        }
+
+        if ($before.state -eq 'running') {
+            $stop = $null
+            try { $stop = Invoke-ReviewGateCommand -GatePath $GatePath -Arguments @('daemon', 'stop') }
+            catch { $stop = [pscustomobject]@{ exit = -1; out = @(); err = $_.Exception.Message } }
+            if ($stop.exit -ne 0) {
+                $out.reason = ("its background service could not be stopped, so nothing was " +
+                               "replaced. The gate said: $(Format-ReviewGateAnswer $stop). It refuses " +
+                               'while a gate run is in progress, because stopping it would break ' +
+                               "that run - let the run finish, then run $retry.")
+                return [pscustomobject]$out
+            }
+            $after = Get-ReviewGateServiceState -GatePath $GatePath
+            if ($after.state -ne 'stopped') {
+                $seen = if ($after.state -eq 'running') { 'still running' } else { "unreadable - $($after.detail)" }
+                $out.reason = ("its background service was told to stop, but afterwards it read as " +
+                               "$seen, so nothing was replaced. Check it with " +
+                               "``no-mistakes daemon status``, then run $retry.")
+                return [pscustomobject]$out
+            }
+            $out.stopped = $true
+        }
+    }
+
+    $out.attempted = $true
+    $failure = ''
+    try {
+        $said = @(& $Replace)
+        $out.replaced = ($said.Count -gt 0 -and $said[-1] -eq $true)
+    } catch {
+        $failure = " - $($_.Exception.Message)"
+    }
+    if (-not $out.replaced) { $out.reason = "it could not be written to $GatePath$failure." }
+
+    if ($out.stopped) {
+        $start = $null
+        try { $start = Invoke-ReviewGateCommand -GatePath $GatePath -Arguments @('daemon', 'start') }
+        catch { $start = [pscustomobject]@{ exit = -1; out = @(); err = $_.Exception.Message } }
+        $again = if ($start.exit -eq 0) { Get-ReviewGateServiceState -GatePath $GatePath } else { $null }
+        $out.restarted = ($null -ne $again -and $again.state -eq 'running')
+        if (-not $out.restarted) {
+            $why = if ($start.exit -ne 0) { "``daemon start`` exited $($start.exit) and said $(Format-ReviewGateAnswer $start)" }
+                   elseif ($again.state -eq 'stopped') { 'it read as not running afterwards' }
+                   else { "its state could not be read afterwards - $($again.detail)" }
+            $restart = ("its background service was stopped for the replacement and did not start " +
+                        "again - $why. Start it with ``no-mistakes daemon start``.")
+            $out.reason = if ($out.reason) { "$($out.reason.TrimEnd('.')), and $restart" } else { $restart }
+        }
+    }
+
+    $out.ok = $out.replaced -and ($out.restarted -ne $false)
+    [pscustomobject]$out
+}
+
 # The one command that moves a dependency to its pin, as the person running it would type it.
 function Get-DependencySyncCommand {
     [CmdletBinding()]
@@ -503,5 +677,6 @@ Export-ModuleMember -Function Get-DependencyManifestPath, Read-DependencyPins, G
                               ConvertTo-DependencyVersion, Test-DependencyMoveBreaking,
                               Get-InstalledDependencyVersion, Get-DependencySyncCommand,
                               Test-HerdrReplaceable,
+                              Get-ReviewGateServiceState, Invoke-ReviewGateReplacement,
                               Get-DependencyPinStatus, Get-PublishedDependencyVersion,
                               Get-DependencyPinReport

@@ -51,7 +51,10 @@
   report each move. `/update` runs this after it fast-forwards, so nobody has to. It never moves a
   dependency past its pin, only replaces the copies this installer put under tools\ - a copy you
   manage on PATH is reported with the command and left alone - and never replaces herdr while its
-  server is running. -InstallMissing does the same moves as well as installing what is missing.
+  server is running. The review gate's background service is stopped through the gate's own
+  command before its binary is replaced and started again after, and a gate run in progress stops
+  that move rather than being broken by it. -InstallMissing does the same moves as well as
+  installing what is missing.
 .PARAMETER WithReviewGate
   Also install `no-mistakes`, the review gate the `no-mistakes` and `no-mistakes-prod-only`
   postures run their pull requests through. Off by default and deliberately a separate switch
@@ -607,40 +610,58 @@ function Install-NoMistakes {
     if (-not (Test-Path -LiteralPath $Destination)) {
         New-Item -ItemType Directory -Force -Path $Destination | Out-Null
     }
-    # Replacing a copy that is already there fails while a gate run holds its binary open, and that
-    # is reported rather than allowed to end the whole install.
-    try {
-        if ($archive -eq 'zip') {
-            Expand-Archive -LiteralPath $temp -DestinationPath $Destination -Force -ErrorAction Stop
-        } else {
-            $tar = Get-Command 'tar' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $tar) { throw 'tar is not on PATH' }
-            $out = & $tar.Source -xzf $temp -C $Destination 2>&1
-            if ($LASTEXITCODE -ne 0) { throw "tar exited $LASTEXITCODE - $($out -join ' ')" }
+    $exe = Join-Path $Destination $exeName
+
+    # The gate's background service holds its binary open, so a copy that is already there is
+    # replaced only with that service stopped - and it is started again afterwards.
+    # Invoke-ReviewGateReplacement in bin\Dependencies.psm1 owns that step and every refusal in it;
+    # this block is only the write it wraps.
+    $replace = {
+        try {
+            if ($archive -eq 'zip') {
+                Expand-Archive -LiteralPath $temp -DestinationPath $Destination -Force -ErrorAction Stop
+            } else {
+                $tar = Get-Command 'tar' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                if (-not $tar) { throw 'tar is not on PATH' }
+                $out = & $tar.Source -xzf $temp -C $Destination 2>&1
+                if ($LASTEXITCODE -ne 0) { throw "tar exited $LASTEXITCODE - $($out -join ' ')" }
+            }
+        } catch {
+            Write-Miss "the review gate $($release.tag_name) was verified but could not be unpacked into $Destination - $($_.Exception.Message)"
+            Write-Host  "        Something is still using it. Let it finish, then run: $(Get-InstallerCommand '-SyncPins')"
+            return $false
         }
-    } catch {
-        Write-Miss "the review gate $($release.tag_name) was verified but could not be unpacked into $Destination - $($_.Exception.Message)"
-        Write-Host  "        A gate run is probably still using it. Let it finish, then run: $(Get-InstallerCommand '-SyncPins')"
-        return $false
+
+        # Flattened for the same reason herdr's is: Get-NoMistakesCommandPath looks for exactly
+        # tools\no-mistakes\<no-mistakes.exe or no-mistakes> and should not have to guess at an
+        # archive's shape.
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            $found = @(Get-ChildItem -Path $Destination -Filter $exeName -Recurse -File) | Select-Object -First 1
+            if ($found) { Move-Item -LiteralPath $found.FullName -Destination $exe -Force }
+        }
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            Write-Miss "the review gate unpacked, but no $exeName was found under $Destination."
+            return $false
+        }
+        # tar keeps the mode the archive recorded, which should already be executable; set anyway,
+        # so a build packed without it still runs.
+        if ($platform -ne 'Windows') { Set-ExecutableBit -Path $exe }
+        $true
+    }
+
+    try {
+        $step = Invoke-ReviewGateReplacement -GatePath $exe -Replace $replace
     } finally {
         Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
     }
-
-    # Flattened for the same reason herdr's is: Get-NoMistakesCommandPath looks for exactly
-    # tools\no-mistakes\<no-mistakes.exe or no-mistakes> and should not have to guess at an
-    # archive's shape.
-    $exe = Join-Path $Destination $exeName
-    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-        $found = @(Get-ChildItem -Path $Destination -Filter $exeName -Recurse -File) | Select-Object -First 1
-        if ($found) { Move-Item -LiteralPath $found.FullName -Destination $exe -Force }
-    }
-    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-        Write-Miss "the review gate unpacked, but no $exeName was found under $Destination."
+    if (-not $step.ok) {
+        # A write that ran and failed has already said why above. What is left to say is a refusal
+        # before anything was written, or a service that did not come back.
+        if (-not $step.attempted -or $step.restarted -eq $false) {
+            Write-Miss "the review gate $($release.tag_name) was verified, but $($step.reason)"
+        }
         return $false
     }
-    # tar keeps the mode the archive recorded, which should already be executable; set anyway, so a
-    # build packed without it still runs.
-    if ($platform -ne 'Windows') { Set-ExecutableBit -Path $exe }
 
     Write-Did "the review gate $($release.tag_name) installed to $Destination. It is deliberately not added to PATH."
     Write-Host '        Initialise it per repository before dispatching `no-mistakes` work there.'
@@ -827,7 +848,8 @@ if ($InstallMissing -and ($missing.Count + $optional.Count) -gt 0) {
 #     Code is pinned by minimum only, because it updates itself.
 #
 #     herdr is never replaced under a running server - Install-Herdr owns that
-#     refusal. A pin that a requested sync could not reach makes this script exit 1,
+#     refusal - and the review gate only with its background service stopped, which
+#     Invoke-ReviewGateReplacement in bin\Dependencies.psm1 owns. A pin that a requested sync could not reach makes this script exit 1,
 #     so `/update` reports it rather than claiming a clean install.
 # --------------------------------------------------------------------------------
 Write-Step 'Pinned versions'
