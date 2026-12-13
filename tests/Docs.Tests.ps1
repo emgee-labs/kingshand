@@ -11289,9 +11289,9 @@ Describe 'the dependency pins are a contract with one owner' {
             -Phrase ('**Whether a move breaks is decided by how the new version behaves, never by its ' +
                      'number alone**')
         Assert-Phrase -Text $script:StatutePins -Where 'the statute skill' `
-            -Phrase ('installed into a scratch directory, called the way `bin\` calls it and read by ' +
-                     '`bin\`''s own readers, and a call that answers in a shape they cannot read makes ' +
-                     'the move breaking.')
+            -Phrase ('installed into a scratch directory, called the way `bin\` calls it and read for ' +
+                     'the fields `bin\` reads, and a call that answers in a shape `bin\` cannot read ' +
+                     'makes the move breaking.')
     }
 
     It 'keeps a move the behaviour check could not settle pinned' {

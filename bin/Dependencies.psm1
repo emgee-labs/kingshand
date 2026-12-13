@@ -736,7 +736,9 @@ function Get-PublishedDependencyVersion {
 $script:ScratchInstallSeconds = 600
 $script:ScratchCallSeconds    = 60
 
-# The pins a behaviour check is written for. A pin not named here is unchecked, never pass.
+# The pins this check knows: each has its calls below, except lavish-axi, whose one read cannot be
+# made from a scratch copy and is reported unchecked with that reason. A pin not named here is
+# unchecked too, never pass.
 $script:BehaviourChecked = @('tasks-axi', 'no-mistakes', 'herdr', 'claude-code', 'lavish-axi')
 
 # One program run with a deadline, its standard input closed at once:
@@ -1020,9 +1022,15 @@ function Add-VersionLineCall {
 }
 
 # The backlog calls, run against a scratch backlog: what bin\ asks tasks-axi and the fields it reads
-# from each answer - the dependency check's `list` (count, then each id), the digest's
-# `ready --include-held` (count), night's watch's `ready` (through Get-WatchReadyItems itself), and
-# close-out's `show --full` (the task's id and state), around an `add` and a `done`.
+# from each answer - `add`, and `hold --kind captain` as HandVerbs files a decision; the dependency
+# check's `list` (count, then each id); the digest's `list --fields 'held,hold_until'` (held and
+# hold_until per row) and `ready --include-held` (count, and the held group's hold_kind); night's
+# watch's `ready` (through Get-WatchReadyItems itself); close-out's `show --full` (the task's id
+# and state); and `done` with `--note` and with `--pr`.
+#
+# Only `ready` goes through a bin\ function. The other reads are inline in their callers
+# (Update-DependencyPins.ps1, Get-SessionStart.ps1) or private to a module (CloseOut.psm1), so
+# they are mirrored here field for field - a change to one of those readers is a change here too.
 function Test-TasksAxiBehaviour {
     param(
         [Parameter(Mandatory)]$Tool,
@@ -1041,7 +1049,9 @@ function Test-TasksAxiBehaviour {
     }
     $queue = Join-Path $Scratch 'backlog'
     New-Item -ItemType Directory -Force -Path $queue | Out-Null
-    $id = 'kh-pin-probe'
+    $id     = 'kh-pin-probe'
+    $heldId = 'kh-pin-held'
+    $prId   = 'kh-pin-pr'
 
     # Runs one call; a call that could not finish is recorded unreadable and answers $null.
     $run = {
@@ -1072,6 +1082,31 @@ function Test-TasksAxiBehaviour {
     if (-not (& $run $label @('add', $id, 'Behaviour check', '--kind', 'dependency-check'))) { return }
     & $record $label ''
 
+    # A decision held for the King, as HandVerbs files one: added, then held with kind captain.
+    $label = "tasks-axi add $heldId <title>"
+    if (-not (& $run $label @('add', $heldId, 'Held decision'))) { return }
+    & $record $label ''
+    $label = "tasks-axi hold $heldId --reason <reason> --kind captain"
+    if (-not (& $run $label @('hold', $heldId, '--reason', 'Behaviour check.', '--kind', 'captain'))) { return }
+    & $record $label ''
+
+    # The digest's read of the filed check: each open row says whether it is held, and until when.
+    $label = "tasks-axi list --kind dependency-check --state queued --fields 'held,hold_until'"
+    $r = & $run $label @('list', '--kind', 'dependency-check', '--state', 'queued', '--fields', 'held,hold_until')
+    if ($r) {
+        $doc = Read-ScratchToon $r.all
+        $tasks = $null
+        if ($doc -isnot [string] -and $doc.Contains('tasks')) { $tasks = $doc['tasks'] }
+        $row = if ($tasks -is [System.Collections.IList] -and $tasks.Count -eq 1) { $tasks[0] } else { $null }
+        $why = if ($doc -is [string]) { $doc }
+               elseif ($row -isnot [System.Collections.IDictionary]) { 'its answer did not list the one open item' }
+               elseif (-not $row.Contains('held') -or "$($row['held'])" -notin 'yes', 'no') {
+                   'its answer did not say whether the item is held' }
+               elseif (-not $row.Contains('hold_until')) { 'its answer did not say until when the item is held' }
+               else { '' }
+        & $record $label $why
+    }
+
     $label = 'tasks-axi list --kind dependency-check --state queued'
     $r = & $run $label @('list', '--kind', 'dependency-check', '--state', 'queued')
     if ($r) {
@@ -1096,9 +1131,15 @@ function Test-TasksAxiBehaviour {
     if ($r) {
         $doc = Read-ScratchToon $r.out
         $n = 0
+        $held = $null
+        if ($doc -isnot [string] -and $doc.Contains('held') -and $doc['held'] -isnot [string]) { $held = @($doc['held']) }
+        $captain = @($held | Where-Object {
+            $_ -is [System.Collections.IDictionary] -and "$($_['id'])" -eq $heldId -and "$($_['hold_kind'])" -eq 'captain' })
         $why = if ($doc -is [string]) { $doc }
                elseif (-not $doc.Contains('count') -or -not [int]::TryParse("$($doc['count'])", [ref]$n)) {
                    'its answer carried no count of ready work' }
+               elseif ($null -eq $held) { 'its answer carried no held list' }
+               elseif ($captain.Count -ne 1) { "its held list did not name $heldId with hold_kind captain" }
                else { '' }
         & $record $label $why
     }
@@ -1135,6 +1176,12 @@ function Test-TasksAxiBehaviour {
     if (-not (& $run $label @('done', $id, '--note', 'Closed by the behaviour check.'))) { return }
     & $record $label ''
     & $readState "tasks-axi show $id --full, once done" 'done'
+
+    # Close-out's own close, which names the pull request.
+    $label = "tasks-axi done $prId --pr <url>"
+    if (-not (& $run "tasks-axi add $prId <title>" @('add', $prId, 'Pull request'))) { return }
+    if (-not (& $run $label @('done', $prId, '--pr', 'https://github.com/acme/acme-api/pull/1'))) { return }
+    & $record $label ''
 }
 
 # The review gate, pointed at a scratch home: its version line, `daemon status` through

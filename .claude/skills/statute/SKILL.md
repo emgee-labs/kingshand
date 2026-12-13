@@ -229,8 +229,8 @@ the file turns it off. The refresh:
    to silence the digest; if it warns that one would not close, close it with `tasks-axi done`.
    **Whether a move breaks is decided by how the new version behaves, never by its number
    alone**: a newer version the number calls non-breaking is installed into a scratch directory,
-   called the way `bin\` calls it and read by `bin\`'s own readers, and a call that answers in a
-   shape they cannot read makes the move breaking. The suite stands in for every tool, so it
+   called the way `bin\` calls it and read for the fields `bin\` reads, and a call that answers in
+   a shape `bin\` cannot read makes the move breaking. The suite stands in for every tool, so it
    cannot catch that: one weekly check called all four of its bumps non-breaking by their
    numbers, and one of them still broke the usage reader (`data\kh-pin-check-behaviour\report.md`).
    `bin\Dependencies.psm1`'s behaviour check owns what it installs and calls.

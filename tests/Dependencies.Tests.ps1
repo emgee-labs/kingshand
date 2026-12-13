@@ -969,6 +969,9 @@ Describe 'the weekly pin report exercises a bump the way bin\ calls it' {
         $b.result | Should -Be 'pass' -Because $b.detail
         @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi list --kind dependency-check --state queued'
         @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi show kh-pin-probe --full, once done'
+        @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi hold kh-pin-held --reason <reason> --kind captain'
+        @($b.calls | ForEach-Object call) | Should -Contain "tasks-axi list --kind dependency-check --state queued --fields 'held,hold_until'"
+        @($b.calls | ForEach-Object call) | Should -Contain 'tasks-axi done kh-pin-pr --pr <url>'
     }
 
     It 'calls a backlog bump breaking when a call bin\ makes now fails' {
