@@ -11301,6 +11301,15 @@ Describe 'the dependency pins are a contract with one owner' {
             -Phrase '**A move whose `breaking` is blank was not settled and stays pinned**'
     }
 
+    # That those three come back unchecked is tested through the code in Dependencies.Tests.ps1;
+    # this pins the procedure's word that a maintainer checks them by hand.
+    It 'says the review gate, herdr and lavish-axi always need the check by hand' {
+        Assert-Phrase -Text $script:StatutePins -Where 'the statute skill' `
+            -Phrase ('the review gate, herdr and lavish-axi always come back blank, because `bin\` ' +
+                     'reads answers of theirs no scratch copy produces: those three always need the ' +
+                     'check by hand')
+    }
+
     It 'points the update skill at the owner rather than restating it' {
         Assert-Phrase -Text $script:UpdatePins -Where 'the update skill' `
             -Phrase 'the `statute` skill''s Dependency pins section owns that contract'
